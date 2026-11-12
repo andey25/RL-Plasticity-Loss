@@ -1,0 +1,115 @@
+\documentclass[10pt,conference]{IEEEtran}
+
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{microtype}
+\usepackage{url}
+
+\setlength{\textfloatsep}{5pt plus 1pt minus 2pt}
+\setlength{\floatsep}{4pt plus 1pt minus 1pt}
+\setlength{\intextsep}{4pt plus 1pt minus 1pt}
+\setlength{\abovecaptionskip}{2pt}
+\setlength{\belowcaptionskip}{-2pt}
+
+\title{Policy-Preserving Neuron Resets for Plasticity in PPO\\[-1mm]
+{\large CS 55700 RLI -- Midterm Update}}
+
+\author{\IEEEauthorblockN{Anik, Aaarav Sane, Abhiram Manohara, and Kaya Taner}}
+
+\begin{document}
+\maketitle
+\pagestyle{empty}
+\thispagestyle{empty}
+
+\begin{abstract}
+Proximal Policy Optimization (PPO) agents can lose the ability to learn after prolonged training. Reinitializing low-utility neurons may restore feature-learning capacity, but abrupt resets can destroy useful behavior. We study whether an intervention can move selected actor neurons toward fresh initialization while preserving the policy's action distribution. In a ten-seed CartPole action-reversal pilot, a joint KL-plus-reset objective reduced immediate policy divergence by over two orders of magnitude relative to reset-only controls while moving selected parameters 35\% toward fresh weights. This preservation did not improve adaptation speed: hard reset achieved the highest mean adaptation area under the curve (AUC). We therefore view KL-preserving reset as a validated mechanism for behavior retention, but not yet as evidence of restored plasticity. We also propose a bounded weight-separation objective for future experiments.
+\end{abstract}
+
+\section{Problem and Related Work}
+Plasticity is a network's capacity to learn effectively from new data after prior training. On-policy RL is especially vulnerable because each policy update changes the future data distribution. Juliani and Ash show that plasticity loss is pervasive under domain shift in on-policy RL and that regenerative methods are among the more reliable mitigations~\cite{juliani2024}. Dohare \emph{et al.} similarly report loss of plasticity in continual learning and PPO, connecting it to dormant units, growing weights, and declining representation rank~\cite{dohare2024}.
+
+Neuron regeneration injects fresh representational capacity. ReDo periodically reinitializes dormant units and zeros their outgoing weights~\cite{sokar2023}; continual backpropagation likewise replaces low-utility features~\cite{dohare2024}. Yet a reset changes the represented function and can destabilize an on-policy agent. Calibrated Partial Resets (CPR) instead pull low-utility neurons toward initialization with utility-dependent strength~\cite{mccutcheon2026}. Sustainable Backup Propagation combines cyclic regeneration with neuron-level knowledge recovery through distillation~\cite{zhou2025}. These approaches expose a stability--plasticity trade-off: stronger resets may create capacity while damaging current behavior.
+
+Our question is whether policy behavior itself can serve as the preservation target. Rather than protecting particular weights, we penalize change in the categorical action distribution on states sampled before reset. This permits compensating changes elsewhere in the actor while selected neurons move toward fresh parameters.
+
+\section{KL-Preserving Reset}
+Let $D_A$ be states collected from a PPO policy $\pi_{\mathrm{old}}$ on source task $A$. We rank second-layer actor neurons by normalized mean activation,
+\begin{equation}
+u_i=\frac{\mathbb{E}_{s\sim D_A}|h_i(s)|}
+{\frac{1}{n}\sum_j\mathbb{E}_{s\sim D_A}|h_j(s)|+10^{-8}},
+\end{equation}
+and select the lowest-utility quartile. These units are relatively underused; we do not assume that every selected unit is fully dormant. For their incoming weights and biases $\theta_R$, we sample fixed fresh targets $\theta_R^{\mathrm{fresh}}$ from the original orthogonal initialization.
+
+Our completed intervention optimizes
+\begin{equation}
+\mathcal{L}_{\mathrm{joint}}=
+\mathbb{E}_{s\sim D_A}\!\left[D_{\mathrm{KL}}\!\left(
+\pi_{\mathrm{old}}(\cdot|s)\,\Vert\,\pi_\theta(\cdot|s)\right)\right]
++\lambda\frac{\|\theta_R-\theta_R^{\mathrm{fresh}}\|_2^2}{|\theta_R|},
+\label{eq:joint}
+\end{equation}
+with $\lambda=0.1$. The KL term updates the entire actor so other units can compensate; the reset term acts only on selected incoming parameters. The critic is frozen. After this offline intervention, ordinary PPO resumes with no continuing distillation loss.
+
+\textbf{Separate ongoing idea: bounded weight separation.}
+We are also developing a two-phase alternative. First, selected units are fully reinitialized. Second, the actor minimizes policy KL while a margin term prevents those units from collapsing back to their old parameters:
+\begin{equation}
+\mathcal{L}_{\mathrm{sep}}=\mathcal{L}_{\mathrm{KL}}+
+\beta\left[m-\frac{\|\theta_R-\theta_R^{\mathrm{old}}\|_2^2}{|\theta_R|}\right]_+.
+\label{eq:sep}
+\end{equation}
+This formalizes ``maximize weight difference'' as a bounded constraint; an unbounded negative squared-distance loss could simply inflate parameter norms. Equation~\eqref{eq:sep} has not yet been evaluated and is not included in the results below.
+
+\section{Pilot Experiment}
+We use CartPole-v1. Task $A$ is standard CartPole; task $B$ reverses the two actions while leaving observations and rewards unchanged. PPO uses separate two-layer, 32-unit ReLU actor and critic networks~\cite{schulman2017}. Each of ten seeds trains for 102,400 transitions on $A$. We then collect 4,096 fixed $A$-states, select eight of 32 second-layer actor neurons, and branch the same checkpoint into four conditions:
+\begin{itemize}
+\item \emph{No reset}: continue PPO without intervention.
+\item \emph{Hard reset}: replace selected incoming parameters and zero the corresponding outgoing policy weights.
+\item \emph{Gradual, no KL}: take 200 Adam steps using only the reset term in~\eqref{eq:joint}.
+\item \emph{Joint KL+reset}: take 200 steps using~\eqref{eq:joint}.
+\end{itemize}
+All branches clear inherited optimizer moments and then train identically on $B$ for 61,440 transitions. Evaluation uses fixed seeds and deterministic actions. We report immediate KL on all $D_A$, normalized progress toward the fresh target, and adaptation AUC over Task-B transitions. The experiment contains approximately 3.48 million training transitions.
+
+\begin{table}[t]
+\centering
+\caption{Ten-seed means. Return metrics are mean $\pm$ sample SD.}
+\label{tab:results}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lrrrr}
+\toprule
+Method & Mean KL & Progress & B AUC & Final B \\
+\midrule
+No reset & $0$ & 0.000 & $211.7\pm40.1$ & $390.3\pm133.8$ \\
+Hard reset & $6.96\!\times\!10^{-4}$ & 1.000 & $\mathbf{232.3}\pm35.5$ & $428.7\pm114.0$ \\
+Gradual, no KL & $2.58\!\times\!10^{-4}$ & 0.357 & $214.9\pm48.0$ & $431.3\pm101.6$ \\
+Joint KL+reset & $\mathbf{1.81\!\times\!10^{-6}}$ & 0.351 & $199.7\pm42.1$ & $\mathbf{440.0}\pm95.7$ \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{adaptation_mean.png}
+\caption{Task-B adaptation over ten seeds. Lines show means and bands show $\pm1$ standard error. A single final checkpoint is noisy; AUC summarizes learning speed.}
+\label{fig:adaptation}
+\end{figure}
+
+\section{Results and Interpretation}
+The action reversal created a genuine immediate drop: pre-intervention Task-A return averaged 333.6 (range 181.6--500), whereas Task-B return was about 9. The joint method changed source-task return by only $-0.6\pm1.5$ immediately after intervention. Its mean KL was approximately $143\times$ lower than gradual reset and $384\times$ lower than hard reset, despite nearly matching the gradual method's reset progress. Thus, optimizing functional behavior rather than individual weights can preserve the policy while reallocating parameters.
+
+Policy preservation did not yield faster adaptation. Hard reset had the largest mean AUC (Table~\ref{tab:results}); joint KL+reset was 12.0 AUC points below no reset and 32.6 below hard reset in paired seed comparisons. The joint method had the highest mean final return, but individual policies often reached near-maximum return and later regressed (Fig.~\ref{fig:adaptation}), making the final snapshot unreliable. The earlier two-seed pilot favored the joint method, but the ten-seed follow-up did not replicate that adaptation advantage.
+
+\section{Limitations and Next Steps}
+This pilot measures behavior preservation and learning after one task change; it does not directly demonstrate plasticity loss or its restoration. CartPole learning was non-monotonic, source checkpoint quality varied, and action reversal may reward disruptive parameter changes. Next, we will (i) compare KL-only recovery after hard reset with the bounded separation objective in~\eqref{eq:sep}; (ii) select source checkpoints by performance rather than a fixed late timestep; and (iii) use repeated task changes or a more stable continual-control benchmark. Adaptation AUC will be the predeclared primary endpoint, with immediate KL and reset progress diagnosing the stability--plasticity trade-off.
+
+\begin{thebibliography}{00}\small
+\bibitem{juliani2024} A. Juliani and J. T. Ash, ``A study of plasticity loss in on-policy deep reinforcement learning,'' \emph{arXiv:2405.19153}, 2024.
+\bibitem{dohare2024} S. Dohare \emph{et al.}, ``Loss of plasticity in deep continual learning,'' \emph{Nature}, vol. 632, pp. 768--774, 2024.
+\bibitem{sokar2023} G. Sokar, R. Agarwal, P. S. Castro, and U. Evci, ``The dormant neuron phenomenon in deep reinforcement learning,'' in \emph{Proc. ICML}, 2023, pp. 32145--32168.
+\bibitem{mccutcheon2026} L. McCutcheon, E. Chatzaroulas, and S. Fallah, ``Calibrated partial resets: Preventing policy collapse in continual reinforcement learning,'' \emph{arXiv:2607.24996}, 2026.
+\bibitem{zhou2025} H. Zhou, Z. Zhuang, and D. Wang, ``Stay hungry, keep learning: Sustainable plasticity for deep reinforcement learning,'' in \emph{Proc. ICML}, 2025, pp. 79644--79672.
+\bibitem{schulman2017} J. Schulman, F. Wolski, P. Dhariwal, A. Radford, and O. Klimov, ``Proximal policy optimization algorithms,'' \emph{arXiv:1707.06347}, 2017.
+\end{thebibliography}
+
+\end{document}
