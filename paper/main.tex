@@ -34,7 +34,7 @@ periodic policy softening, which replaces the policy with a higher temperature v
 divides the weights of the output layer by two and takes one line of code. Across four environments, two kinds of task
 change and ten seeds, softening matches or beats vanilla PPO, L2-init, ReDo, an entropy bonus, and P3O. Control
 ablations show that softening helps without the optimizer reset that comes with it, and that part of its gain comes from
-softening close to a task switch.
+softening close to a task switch, most of which a more frequent schedule recovers without knowing when tasks change.
 \end{abstract}
 
 \section{Introduction}
@@ -503,6 +503,13 @@ quarter of a task to become confident again before the switch. The baselines tha
 Method 1) used the same aligned schedule as softening, so the main comparison is fair, but the headline numbers for
 softening should be read as the result of a well-timed intervention.
 
+If the policy only needs to be soft when a task changes, then softening more often should work without lining up with
+the switches. We tested this by softening four times per task instead of two, again shifted so that no softening falls
+on a switch (the last one comes an eighth of a task before it). This recovers most of the gap, reaching 346 on CartPole
+and 51 on LunarLander, which is above every baseline on both environments. Compared with the default schedule, it keeps
+about 80\% of the gain over vanilla PPO on CartPole and about 90\% on LunarLander, without any alignment to the task
+switches.
+
 \begin{table}[t]
 \centering
 \caption{Control ablations under the action shift. Time-averaged return, mean $\pm$ standard error over 10 seeds.}
@@ -515,6 +522,7 @@ Vanilla PPO & $213\pm7$ & $-178\pm31$ \\
 Vanilla PPO, Adam reset every $K$ & $282\pm6$ & $-144\pm22$ \\
 Head$/2$, Adam kept & $330\pm3$ & $52\pm7$ \\
 Head$/2$, schedule offset by $K/2$ & $302\pm3$ & $2\pm7$ \\
+Head$/2$ every $K/2$, offset by $K/4$ & $346\pm1$ & $51\pm6$ \\
 Head$/2$ (default) & $379\pm2$ & $71\pm5$ \\
 \bottomrule
 \end{tabular}
@@ -530,7 +538,8 @@ that task. The fresh action head experiment shows that the skill is still there,
 it without throwing the policy away. Our control ablations add an important qualification. Softening helps most when it
 happens near a switch, because what matters is how confident the policy is at the moment the task changes. A fixed
 schedule that is not lined up with the switches keeps about 70\% of the gain over vanilla PPO on LunarLander and about
-half of it on CartPole, so an agent that could detect task changes, or that softened more often, would likely do better.
+half of it on CartPole. Softening twice as often, still out of line with the switches, brings this back to about 90\%
+and 80\%, so a schedule that softens often enough does not need to know when tasks change.
 
 This also explains why our first approach did not work. Policy-preserving resets were designed to renew neurons
 while changing the policy as little as possible. That is the right goal if dead neurons are the problem, but in our
@@ -549,8 +558,8 @@ networks. The rate argument in Eq.~\ref{eq:rate} is a heuristic that fits two en
 It also ignores the critic. Right after a switch, PPO's separate critic still predicts values for the old task, so the
 advantages are noisy at first, which likely adds to the slower and noisier recovery on LunarLander and SpaceInvaders.
 None of our methods change the critic.
-Finally, the largest gains depend on softening near a task switch (Section~\ref{sec:controls}), and we did not test
-schedules that soften more often or detect task changes from the data.
+Finally, the largest gains come from softening near a task switch (Section~\ref{sec:controls}). Softening more often
+closes most of this gap, but we tested that schedule only on CartPole and LunarLander.
 Finally, the action shift is especially favorable to softening because the old skill transfers exactly, although the
 observation shift results show that softening also helps when it does not.
 
