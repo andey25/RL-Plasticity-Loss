@@ -1,13 +1,10 @@
 .venv/
-.pytest_cache/
 __pycache__/
 *.py[cod]
 .DS_Store
-
-# Local and generated artifacts
-tmp/
-output/
-results/seed*/
-results/smoke/
-results/long_seed*/
-results/long_seeds*/
+sweep*.log
+# raw per-run CSVs and checkpoints (295M); kept on Scholar scratch
+results/*/raw/
+results/transfer/*/
+logs/
+jobs*.txt
