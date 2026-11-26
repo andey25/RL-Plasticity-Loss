@@ -3,10 +3,10 @@
 PPO loses plasticity when its task keeps changing. In our experiments the bottleneck is not dead neurons or lost
 knowledge but an overconfident output. Periodically softening the policy (divide the action head by T, or equivalently
 self-distill toward softmax(logits / T)) restores plasticity and beats ReDo, L2-init, an entropy bonus and P3O.
-Story, numbers and figure list: `paper/story.md`; related work and BibTeX: `paper/related_work.md`.
+Report: `paper/main.pdf` (source `paper/main.tex`, references `paper/refs.bib`).
 
 **Setup.** CartPole, Acrobot, LunarLander, MinAtar SpaceInvaders. Every phase the action mapping (`actions`) or the
-observation vector (`obs`) is randomly permuted. Interventions run every half phase, without task-boundary knowledge.
+observation vector (`obs`) is randomly permuted. Interventions run every half phase on a fixed schedule (see the control ablations in the report).
 10 seeds per method and env.
 
 ## Layout
@@ -18,7 +18,7 @@ transfer.py            branch from vanilla checkpoints at task switches -> resul
 plot.py                figures + tables -> results/<shift>/
 plot_transfer.py       transfer figures + table -> results/transfer/
 slurm.sh               run job lists on a cluster node (Purdue Scholar)
-paper/                 story outline, related work
+paper/                 final report (IEEE LaTeX, figures, PDF)
 midterm/               midterm report and sources
 ```
 
