@@ -220,14 +220,17 @@ rewarding an update once the probability ratio of a sampled action leaves $[1-\e
 it trains on, one update can raise $\pi(a^\ast)$ by about a factor of $1+\epsilon$ and lower $\pi(a_{\mathrm{old}})$ by
 about a factor of $1-\epsilon$. Looking only at the probability of $a^\ast$ would miss the second effect, which matters
 a lot with two actions, since lowering $\pi(a_{\mathrm{old}})$ from 0.99 to 0.79 raises $\pi(a^\ast)$ twentyfold.
-Together the two effects shrink the gap by at most $\log\frac{1+\epsilon}{1-\epsilon}$ per update, so closing it takes
-about
+When both probabilities stay inside their clip ranges, the two effects together shrink the gap by at most
+$\log\frac{1+\epsilon}{1-\epsilon}$ per update. This is a reasonable heuristic with more than two actions, where the
+probability taken from $a_{\mathrm{old}}$ is spread over several actions, so closing the gap takes about
 \begin{equation}
 N(p_0)\approx\frac{\Delta z}{\log\frac{1+\epsilon}{1-\epsilon}}\lesssim\frac{\log(1/p_0)}{\log\frac{1+\epsilon}{1-\epsilon}}
 \label{eq:rate}
 \end{equation}
-updates, so recovery time grows with how confidently wrong the policy is. In practice recovery is slower than this,
-for three reasons. Adam takes steps of bounded size, the gradient of a softmax output shrinks like $\pi(1-\pi)$ as the
+updates, so recovery time grows with how confidently wrong the policy is. With only two actions the heuristic can fail, because $\pi(a^\ast)=1-\pi(a_{\mathrm{old}})$, so lowering
+$\pi(a_{\mathrm{old}})$ within its clip range can raise $\pi(a^\ast)$ far past $1+\epsilon$. In the example above the
+gap falls from 4.6 to 1.3 in one update, eight times more than the bound allows. In practice recovery is still slow,
+even on CartPole, for three reasons. Adam takes steps of bounded size, the gradient of a softmax output shrinks like $\pi(1-\pi)$ as the
 policy saturates \cite{mei2020escaping}, and with more than two actions a rarely chosen $a^\ast$ is seldom sampled at
 all, so it gets few direct updates. Softening with temperature $T$ divides $\Delta z$ by $T$ exactly, and it also makes
 $a^\ast$ more likely to be sampled and restores the size of its gradient. A fresh action head is
@@ -324,7 +327,7 @@ improving from task to task.}
 \textbf{Dead neurons.} The fraction of dead actor neurons in vanilla PPO grows over training, for example from 12\% to
 30\% on LunarLander. However, Fig.~\ref{fig:mechanism} (bottom) shows that the fraction of dead neurons at the end of a
 task does not predict the return on the next task, with rank correlations between $-0.00$ and $+0.11$ on the four
-environments. On SpaceInvaders under the action shift, only about 3\% of actor neurons are dead on average, so
+environments. On SpaceInvaders under the action shift, fewer than 2\% of actor neurons are dead at the end of a task on average, so
 there is little for a reset method to fix there in the first place. ReDo cuts the number of dead neurons roughly in half, yet it performs about the same as vanilla PPO
 on three of the four environments (Table~\ref{tab:actions}).
 
@@ -413,7 +416,7 @@ confidently wrong take longer to recover.}
 \subsection{Periodic softening beats the baselines}
 Table~\ref{tab:actions} shows the main results under the action shift. Head$/2$ has the best time-averaged return on
 CartPole, LunarLander and SpaceInvaders, and softening by distillation with $T=4$ is best on Acrobot. The gains are
-largest on LunarLander, where Head$/2$ reaches 71 compared to $-47$ for P3O, the strongest baseline, and $-178$ for vanilla
+largest on LunarLander, where Head$/2$ reaches 71 compared to $-18$ for the entropy bonus, the strongest baseline there, $-47$ for P3O, and $-178$ for vanilla
 PPO. Fig.~\ref{fig:curves} shows that Head$/2$ is also the only method whose return keeps rising from task to task on
 CartPole, LunarLander and SpaceInvaders. On SpaceInvaders its return in the last task is 21.0, compared to 16.6 for
 vanilla PPO and 17.0 for P3O.
@@ -505,7 +508,8 @@ softening should be read as the result of a well-timed intervention.
 
 If the policy only needs to be soft when a task changes, then softening more often should work without lining up with
 the switches. We tested this by softening four times per task instead of two, again shifted so that no softening falls
-on a switch (the last one comes an eighth of a task before it). This recovers most of the gap, reaching 346 on CartPole
+on a switch (the last one comes an eighth of a task before it). This schedule also clears Adam twice as often, but the Adam-kept result above shows that softening does most of the
+work. It recovers most of the gap, reaching 346 on CartPole
 and 51 on LunarLander, which is above every baseline on both environments. Compared with the default schedule, it keeps
 about 80\% of the gain over vanilla PPO on CartPole and about 90\% on LunarLander, without any alignment to the task
 switches.
@@ -557,8 +561,8 @@ did not tune the temperature or the schedule for each environment, and we had to
 networks. The rate argument in Eq.~\ref{eq:rate} is a heuristic that fits two environments well and two only weakly.
 It also ignores the critic. Right after a switch, PPO's separate critic still predicts values for the old task, so the
 advantages are noisy at first, which likely adds to the slower and noisier recovery on LunarLander and SpaceInvaders.
-None of our methods change the critic.
-Finally, the largest gains come from softening near a task switch (Section~\ref{sec:controls}). Softening more often
+None of our softening methods change the critic.
+The largest gains come from softening near a task switch (Section~\ref{sec:controls}). Softening more often
 closes most of this gap, but we tested that schedule only on CartPole and LunarLander.
 Finally, the action shift is especially favorable to softening because the old skill transfers exactly, although the
 observation shift results show that softening also helps when it does not.
