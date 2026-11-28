@@ -11,287 +11,113 @@
 \graphicspath{{figures/}}
 \newcommand{\KL}{D_{\mathrm{KL}}}
 
-\title{The Skill Is Locked, Not Lost:\\ Softening the Policy Restores Plasticity in PPO}
+\title{Softening the Policy Restores Plasticity in PPO}
 
-\author{\IEEEauthorblockN{Anik Dey, Aarav Sane, Abhiram Manohara, and Kaya Taner}
+\author{\IEEEauthorblockN{($\alpha-\beta$) Anik Dey, Abhiram Manohara, Aarav Sane, and Kaya Tacer}
 \IEEEauthorblockA{CS 55700 Reinforcement Learning, Purdue University}}
 
 \begin{document}
 \maketitle
 
 \begin{abstract}
-Reinforcement learning agents that must keep learning as their task changes often get slower at learning each new
-task, a problem known as plasticity loss. Most existing fixes act on the network's parameters, for example by
-resetting inactive neurons or by pulling the weights back toward their initial values. We study plasticity loss in
-Proximal Policy Optimization (PPO) on four environments where the mapping from the agent's outputs to actions, or from
-the environment's state to the agent's inputs, is shuffled at the start of every new task. We first tried several
-resets that preserve the current policy through distillation, and found that they helped only a little. Looking more
-closely, we found that the number of inactive neurons does not predict how well the agent learns the next task, while
-the policy's growing confidence in its own actions does. When we start the next task from a trained network with a
-fresh output layer, the agent learns faster than a network trained from scratch, which shows that the hidden layers
-still hold a useful skill and that the overconfident output layer is what blocks it. Based on this, we propose
-periodic policy softening, which replaces the policy with a higher temperature version of itself. The simplest form
-divides the weights of the output layer by two and takes one line of code. Across four environments, two kinds of task
-change and ten seeds, softening matches or beats vanilla PPO, L2-init, ReDo, an entropy bonus, and P3O. Control
-ablations show that softening helps without the optimizer reset that comes with it, and that part of its gain comes from
-softening close to a task switch, most of which a more frequent schedule recovers without knowing when tasks change.
+Reinforcement learning agents that must keep learning as their task changes often get slower at learning each new task, a problem known as plasticity loss. Most existing fixes act on the network's parameters, for example by resetting dead neurons or by pulling the weights back toward their initial values. We study plasticity loss in Proximal Policy Optimization (PPO) on four environments where the mapping from the agent's outputs to actions, or from the environment's state to the agent's inputs, is shuffled at the start of every new task. Our initial approach tried resetting inactive neurons while preserving the current policy through distillation, and found that they helped only a little. Looking more closely, we found that the number of inactive neurons did not predict how well the agent learns the next task, while the policy's growing confidence in its own actions does particularly in this style of plasticity loss testing. When we start the next task from a trained network with a fresh output layer only, the agent learns faster than a network trained from scratch, which shows that the hidden layers still hold a useful skill and that the overconfident output layer is what prevents it from doing well across tasks. Based on this, we propose periodic policy softening, an idea borrowed from knowledge transfer and distillation approaches, which replaces the policy with a higher temperature version of itself. The simplest form divides the weights of the output layer by two and takes one line of code. Across four environments, two kinds of task change and ten seeds, softening matches or beats vanilla PPO, L2-init, ReDo, an entropy bonus, and P3O. Control ablations show that softening helps without the optimizer reset that comes with it, and that part of its gain comes from softening close to a task switch although it benefits greatly with a more frequent softening schedule.
 \end{abstract}
 
 \section{Introduction}
-Many real problems ask an agent to keep learning after it has already been trained, because the world it acts in
-changes over time. A robot may wear down, a game may change its rules, or a user may change what they want. In this
-continual setting the agent should be able to reuse what it already knows and adapt to the new task quickly. A large
-body of work has shown that deep reinforcement learning (RL) agents often fail at this. After training on a sequence of
-tasks, networks become slower at learning each new task than a freshly initialized network would be. This effect is
-called loss of plasticity, and it has been observed in value-based agents that switch between Atari games
-\cite{abbas2023loss,lyle2022capacity,sokar2023dormant}, in supervised continual learning \cite{dohare2024loss,
-kumar2024regenerative,lyle2023understanding}, and in on-policy agents trained with PPO
-\cite{dohare2024loss,juliani2024study,moalla2024norep,zhou2025stay}. Juliani and Ash \cite{juliani2024study} show that
-it appears across many kinds of distribution shift in on-policy RL, and recent work continues to find it in larger and
-longer experiments \cite{mccutcheon2026calibrated,grieco2026bridging,yuan2025plasticine}, so the problem is far from
-solved.
+Many real problems ask an agent to keep learning after it has already been trained, because the world it acts in changes over time. A robot may wear down, a game may change its rules, or a user may change what they want. In this continual setting, the agent should be able to reuse what it already knows and adapt to the new task quickly. A large body of work has shown that deep reinforcement learning (RL) agents often fail at this. After training on a sequence of tasks, networks become slower at learning each new task than a freshly initialized network would be. This effect is called loss of plasticity, and it has been observed in value-based agents that switch between Atari games \cite{abbas2023loss,lyle2022capacity,sokar2023dormant}, in supervised continual learning \cite{dohare2024loss,kumar2024regenerative,lyle2023understanding}, and in on-policy agents trained with PPO \cite{dohare2024loss,juliani2024study,moalla2024norep,zhou2025stay}. Juliani and Ash \cite{juliani2024study} show that it appears across many kinds of distribution shift in on-policy RL, and recent work continues to find it in larger and longer experiments \cite{mccutcheon2026calibrated,grieco2026bridging,yuan2025plasticine}, so the problem is far from solved.
 
-Most proposed fixes treat plasticity loss as a problem with the network's parameters. Some reinitialize neurons that
-have stopped firing \cite{sokar2023dormant,dohare2024loss}, some pull the weights back toward their starting values
-\cite{kumar2024regenerative,ash2020warm}, and some combine resets with distillation so that the agent does not forget
-its current behavior \cite{zhou2025stay,igl2021transient}. We started this project with the same view. Our first idea
-was to reset low-utility neurons while using a distillation loss to keep the policy unchanged, so that the network
-regains fresh capacity without losing what it has learned. This approach did not work as well as we had hoped. It
-helped somewhat on two environments, but it was beaten by much simpler baselines.
 
-Trying to understand why led us to the main finding of this report. We measured several signs of plasticity loss and
-found that the fraction of dead neurons, which reset methods are designed to fix, has almost no relationship with how
-well the agent learns the next task. What does change steadily during training is how confident the policy is in its
-chosen action. We then ran a direct test. At each task switch we took the trained network and either kept training it,
-replaced it with a fresh network, or kept the hidden layers and replaced only the final output layer. The network with
-the fresh output layer learned the new task faster than every other option, including a fresh network. This means the
-hidden layers still contain a skill that transfers to the new task, and the agent is slow because its output layer is
-so committed to the old task that PPO can only move it slowly. In other words, the agent has learned to do well on the
-current task in a way that locks its skill behind confident outputs, instead of keeping that skill ready to be reused.
+Most proposed fixes treat plasticity loss as a problem with the network's parameters. Some reinitialize neurons that are dead \cite{sokar2023dormant,dohare2024loss}, some pull the weights back toward their starting values \cite{kumar2024regenerative,ash2020warm}, and some combine resets with distillation so that the agent does not forget its current behavior \cite{zhou2025stay,igl2021transient}. We started this project with the same view. Our first idea was to reset dead neurons while using a distillation loss to keep the policy unchanged, so that the network regains fresh capacity without losing what it has learned. This approach did not work as well as we had hoped. It helped somewhat on two environments, but it was beaten by much simpler baselines.
 
-This view suggests a simple fix that can run on a fixed schedule. Every so often we soften the
-policy, meaning we replace it with a higher temperature version of itself that keeps the same ranking of actions but is
-less certain about them. This idea comes from knowledge distillation \cite{hinton2015distilling}, where softened outputs
-are used to pass knowledge from one network to another. We implement softening in two ways, either by distilling the
-network into a softened copy of itself, or by dividing the weights of the output layer by the temperature, which gives
-exactly the softened policy in one line of code.
+Trying to understand why led us to the main finding of this report. We measured several signs of plasticity loss and found that the fraction of dead neurons, has almost no relationship with how well the agent learns the next task, at least in our setting of plasticity loss testing. What does change steadily during training is how confident the policy is in its chosen action. We ran a test to validate this hypothesis. At each task switch we took the trained network and either kept training it, replaced it with a fresh network, or kept the hidden layers and replaced only the final output layer. The network with the fresh output layer learned the new task faster than every other option, including a fresh network. This means the hidden layers still contain something useful that transfers to the new task, and the agent is slow because its output layer is so committed to the old task that PPO can only move it slowly. In other words, the agent has learned to do well on the current task in a way that locks its skill behind confident outputs, instead of keeping that skill ready to be reused.
 
-Our contributions are as follows.
+This view suggests a simple fix that can run on a fixed schedule. Every so often we soften the policy, meaning we replace it with a higher temperature version of itself that keeps the same ranking of actions but is less certain about them. This idea comes from knowledge distillation \cite{hinton2015distilling}, where softened outputs are used to pass knowledge from one network to another. We run softening in two ways; by distilling the network into a softened copy of itself, or by dividing the weights of the output layer by the temperature, which gives the softened policy with a one line change.
+
+Our contributions are as follows:
 \begin{itemize}
-\item We test several policy-preserving reset methods for PPO and report that they help only a little, along with our
-  explanation of why.
-\item We separate several possible causes of plasticity loss and show that, in our settings, dead neurons do not predict
-  the drop in learning speed, while growing policy confidence does.
-\item We show with a branching experiment that the skill learned on one task is still present in the hidden layers
-  after a task switch, and that an overconfident output layer is what slows learning. We connect this to a simple
-  argument about how fast PPO's clipped update can shift probability toward a new action.
-\item We propose periodic policy softening and show that it matches or beats vanilla PPO, L2-init, ReDo, an entropy
-  bonus and P3O on four environments with two kinds of task change and ten seeds each.
+    \item We test several policy-preserving reset methods for PPO and report that they help only a little, along with our explanation of why.
+    \item We separate several possible causes of plasticity loss and show that, in our settings, dead neurons do not predict the drop in learning speed, while growing policy confidence does.
+    \item We show with a branching experiment that the skill learned on one task is still present in the hidden layers after a task switch, and that an overconfident output layer is what slows learning. We connect this to a simple argument about how fast PPO's clipped update can shift probability toward a new action.
+    \item We propose periodic policy softening and show that it matches or beats vanilla PPO, L2-init, ReDo, an entropy bonus and P3O on four environments with two kinds of task change.
 \end{itemize}
 
 \section{Related Work}
-\textbf{Plasticity loss and how to fix it.} Lyle \emph{et al.} first described capacity loss in RL networks trained on
-a sequence of targets \cite{lyle2022capacity}, and later linked plasticity loss to several separate mechanisms,
-including changes in the loss landscape, growing parameter norms, and shifting pre-activations
-\cite{lyle2023understanding,lyle2024disentangling}. Sokar \emph{et al.} found that the fraction of dormant neurons grows
-during training and proposed ReDo, which periodically reinitializes those neurons \cite{sokar2023dormant}. Dohare
-\emph{et al.} proposed continual backpropagation, which keeps replacing a small fraction of low-utility units
-\cite{dohare2024loss}. Kumar \emph{et al.} proposed L2-init, which regularizes the weights toward their initial values
-rather than toward zero \cite{kumar2024regenerative}, and Ash and Adams proposed shrink and perturb for warm-started
-networks \cite{ash2020warm}. Nikishin \emph{et al.} showed that periodically resetting the last layers of an agent
-helps it overcome an early bias \cite{nikishin2022primacy}, and later proposed plasticity injection
-\cite{nikishin2023plasticity}. Abbas \emph{et al.} studied agents that switch between Atari games and found that a
-concatenated ReLU activation helps \cite{abbas2023loss}. For on-policy RL specifically, Juliani and Ash compared many of
-these methods under PPO and found that continuous regularizers work most reliably, while resetting the final layer
-fails \cite{juliani2024study}. Moalla \emph{et al.} showed that PPO suffers from representation collapse and that its
-clipping does not prevent large policy changes once features collapse \cite{moalla2024norep}. Closest to our setup,
-Zhou \emph{et al.} proposed Sustainable Backup Propagation, which cyclically resets a fraction of neurons and then
-distills the old policy back into the network while the reset neurons are frozen. Its PPO version is called P3O
-\cite{zhou2025stay}, and we use it as a baseline. A recent survey covers this area in more detail
-\cite{klein2024survey}.
+\textbf{Plasticity loss and how to fix it} Lyle \emph{et al.} first described capacity loss in RL networks trained on a sequence of targets \cite{lyle2022capacity}, and later linked plasticity loss to several separate mechanisms, including changes in the loss landscape, growing parameter norms, and shifting pre-activations \cite{lyle2023understanding,lyle2024disentangling}. Sokar \emph{et al.} found that the fraction of dormant neurons grows during training and proposed ReDo, which periodically reinitializes those neurons \cite{sokar2023dormant}. Dohare \emph{et al.} proposed continual backpropagation, which keeps replacing a small fraction of low-utility units \cite{dohare2024loss}. Kumar \emph{et al.} proposed L2-init, which regularizes the weights toward their initial values rather than toward zero \cite{kumar2024regenerative}, and Ash and Adams proposed shrink and perturb for warm-started networks \cite{ash2020warm}. Nikishin \emph{et al.} showed that periodically resetting the last layers of an agent helps it overcome an early bias \cite{nikishin2022primacy}, and later proposed plasticity injection \cite{nikishin2023plasticity}. Abbas \emph{et al.} studied agents that switch between Atari games and found that a concatenated ReLU activation helps \cite{abbas2023loss}. For on-policy RL specifically, Juliani and Ash compared many of these methods under PPO and found that continuous regularizers work most reliably, while resetting the final layer fails \cite{juliani2024study}. Note that our branching experiment shows that under action shift (where hidden representations remain useful) a fresh action head works remarkably well; this suggests that plasticity loss might not be addressed with one specific method and depends on the task switch. Moalla \emph{et al.} showed that PPO suffers from representation collapse and that its clipping does not prevent large policy changes once features collapse \cite{moalla2024norep}. Closest to our setup, Zhou \emph{et al.} proposed Sustainable Backup Propagation, which cyclically resets a fraction of neurons and then distills the old policy back into the network while the reset neurons are frozen. Its PPO version is called P3O \cite{zhou2025stay}, and we use it as a baseline.
 
-\textbf{Knowledge transfer and distillation.} Distillation trains a student network to match the output distribution
-of a teacher \cite{hinton2015distilling}. Hinton \emph{et al.} soften the teacher's outputs with a temperature so that
-the student also learns how the teacher ranks the wrong answers, which they called dark knowledge. In RL, policy
-distillation compresses or combines policies \cite{rusu2015policy,parisotto2016actormimic}, kickstarting uses a teacher
-to speed up a new agent \cite{schmitt2018kickstarting}, and Czarnecki \emph{et al.} compare the many variants
-\cite{czarnecki2019distilling}. Several methods use distillation to fight non-stationarity. ITER periodically distills
-a PPO agent into a freshly initialized network \cite{igl2021transient}, SDRL does the same to remove primacy bias
-\cite{li2025sdrl}, and Reset and Distill resets the agent for each new task and distills old experts into a separate
-learner \cite{ahn2025prevalence}. Born-again networks show that a student with the same architecture can outperform its
-teacher \cite{furlanello2018born}. All of these methods distill the teacher's ordinary (temperature one) policy, and
-most of them distill into a reset network.
+% A recent survey covers this area in more detail \cite{klein2024survey}.
 
-\textbf{Confidence, entropy and temperature.} An entropy bonus is the standard way to keep a policy from becoming
-deterministic too early \cite{mnih2016a3c,schulman2017ppo}, and it also makes the optimization landscape smoother
-\cite{ahmed2019entropy}. Mei \emph{et al.} showed that softmax policy gradient escapes near-deterministic policies very
-slowly \cite{mei2020global,mei2020escaping}, and Garg \emph{et al.} described sub-optimal saturation, where a softmax
-policy stays stuck on an action that has become wrong after the environment changes \cite{garg2022alternate}. Grieco
-\emph{et al.} recently made a similar argument for continuous control, where a small Gaussian standard deviation slows
-PPO's adaptation \cite{grieco2026bridging}. In language model training, DAPO raises PPO's upper clip limit because the
-symmetric clip slows the growth of low-probability tokens \cite{yu2025dapo}, and Cui \emph{et al.} show that policy
-gradient steadily reduces entropy \cite{cui2025entropy}. Most relevant to our method, Yang \emph{et al.} distill a
-language model into a softened copy of itself once, after its entropy has collapsed, and call it a policy reheater
-\cite{yang2026internalize}. Label smoothing and logit normalization also reduce overconfidence in supervised learning
-\cite{muller2019label,wei2022logitnorm}.
+\textbf{Knowledge transfer and distillation} Distillation trains a student network to match the output distribution of a teacher \cite{hinton2015distilling}. Hinton \emph{et al.} soften the teacher's outputs with a temperature so that the student also learns how the teacher ranks the wrong answers, which they called dark knowledge. In RL, policy distillation compresses or combines policies \cite{rusu2015policy,parisotto2016actormimic}, kickstarting uses a teacher to speed up a new agent \cite{schmitt2018kickstarting}, and Czarnecki \emph{et al.} compare the many variants \cite{czarnecki2019distilling}. Several methods use distillation to fight non-stationarity. ITER periodically distills a PPO agent into a freshly initialized network \cite{igl2021transient}, SDRL does the same to remove primacy bias \cite{li2025sdrl}, and Reset and Distill resets the agent for each new task and distills old experts into a separate learner \cite{ahn2025prevalence}. Born-again networks show that a student with the same architecture can outperform its teacher \cite{furlanello2018born}. All of these methods distill the teacher's ordinary (temperature one) policy, and most of them distill into a reset network.
 
-\textbf{How our work differs.} Most plasticity methods change the network's parameters, while we argue that the main
-bottleneck in our settings is the confidence of the policy's output. Methods that combine resets with distillation,
-such as ITER and P3O, use an unsoftened teacher and focus on renewing the representation, while we keep the
-representation and soften the teacher. Our softening step uses the same operation as Yang \emph{et al.}
-\cite{yang2026internalize}, but they apply it once to a language model to restore exploration, while we apply it
-periodically during continual RL to restore plasticity, and compare it against plasticity baselines. Finally, prior
-work on softmax saturation \cite{mei2020escaping,garg2022alternate} studies simple bandits and small MDPs and proposes
-new gradient estimators, while we study PPO on continual tasks and fix the problem by changing the policy itself.
+\textbf{Confidence, entropy and temperature} An entropy bonus is the standard way to keep a policy from becoming deterministic too early \cite{mnih2016a3c,schulman2017ppo}, and it also makes the optimization landscape smoother \cite{ahmed2019entropy}. Mei \emph{et al.} showed that softmax policy gradient escapes near-deterministic policies very slowly \cite{mei2020global,mei2020escaping}, and Garg \emph{et al.} described sub-optimal saturation, where a softmax policy stays stuck on an action that has become wrong after the environment changes \cite{garg2022alternate}. Grieco \emph{et al.} made a similar argument for continuous control, where a small Gaussian standard deviation slows PPO's adaptation \cite{grieco2026bridging}. In language model training, DAPO raises PPO's upper clip limit because the symmetric clip slows the growth of low-probability tokens \cite{yu2025dapo}, and Cui \emph{et al.} show that policy gradient steadily reduces entropy \cite{cui2025entropy}. Most relevant to us, Yang \emph{et al.} distill a language model into a softened copy of itself once, after its entropy has collapsed, and they call that a policy reheater \cite{yang2026internalize}. Label smoothing and logit  normalization also reduce overconfidence in supervised learning \cite{muller2019label,wei2022logitnorm}.
+
+\textbf{How our work differs} Most plasticity methods change the network's parameters, while we argue that the main bottleneck in our settings is the confidence of the policy's output. Methods that combine resets with distillation, such as ITER and P3O, use an unsoftened teacher and focus on renewing the representation, while we keep the representation and soften the teacher. Our softening step uses the same operation as Yang \emph{et al.} \cite{yang2026internalize}, but they apply it once to a language model to restore exploration, while we apply it periodically during online RL to restore plasticity, and compare it against plasticity baselines. Finally, prior work on softmax saturation \cite{mei2020escaping,garg2022alternate} studies simple bandits and small MDPs and proposes new gradient estimators, while we study PPO on changing tasks and fix the problem by changing the policy itself. In spirit, we believe that the network effectively is knowledgeable enough to transfer its own skill across tasks which directly addresses plasticity loss and we believe that softening is an elegant way to approach that.
 
 \section{Method}
 \subsection{Setting}
-We use PPO \cite{schulman2017ppo} with separate actor and critic networks. The actor maps a state $s$ to a vector of
-logits $z(s)$, one per action, and the policy is $\pi(a\,|\,s)=\mathrm{softmax}(z(s))_a$. The last layer of the actor,
-which we call the action head, is a linear layer $z(s)=Wh(s)+b$ that maps the final hidden features $h(s)$ to the
-logits. The hidden layers decide what the agent notices about the state, and the action head decides which action to
-take given those features. The agent trains on a sequence of tasks, and every intervention below is applied on a fixed
-schedule of every $K$ environment steps, without telling the agent when the task changes. Each intervention uses
-$\mathcal{D}$, the states from the most recent rollout, and after each intervention we clear the Adam optimizer's
-state.
+We use PPO \cite{schulman2017ppo} with separate actor and critic networks. The actor maps a state $s$ to a vector of logits $z(s)$, one per action, and the policy is $\pi(a\,|\,s)=\mathrm{softmax}(z(s))_a$. The last layer of the actor, which we call the action head, is a linear layer $z(s)=Wh(s)+b$ that maps the final hidden features $h(s)$ to the logits. The hidden layers decide what the agent notices about the state, and the action head decides which action to take given those features. The agent trains on a sequence of tasks, and every intervention below is applied on a fixed schedule of every $K$ environment steps, without telling the agent when the task changes. Each intervention uses $\mathcal{D}$, that is the states from the most recent rollout, and after each intervention we clear the Adam optimizer's state.
 
 \subsection{Method 1: policy-preserving neuron resets}
-Our first approach follows the view that plasticity is lost because some neurons stop being useful. In each hidden
-layer of the actor we score every neuron $i$ by its normalized mean activation on $\mathcal{D}$,
+Our first approach follows the view that plasticity is lost because some neurons stop being useful. In each hidden layer of the actor we score every neuron $i$ by its normalized mean activation on states inputted from $\mathcal{D}$,
 \begin{equation}
 u_i=\frac{\mathbb{E}_{s\sim\mathcal{D}}|h_i(s)|}{\frac{1}{n}\sum_j\mathbb{E}_{s\sim\mathcal{D}}|h_j(s)|},
 \end{equation}
-which is the score used by ReDo \cite{sokar2023dormant}, and select the 10\% of neurons with the lowest score. Let
-$\theta_R$ be the incoming weights of these neurons and $\theta_R^{\mathrm{fresh}}$ a new sample from the initial
-distribution. A plain reset sets $\theta_R=\theta_R^{\mathrm{fresh}}$ and zeros the outgoing weights, but this changes
-the policy. We tried four ways to reset the neurons while keeping the policy, all optimized with 200 Adam steps on
-$\mathcal{D}$.
+which is the score used by ReDo \cite{sokar2023dormant}, and select the 10\% of neurons with the lowest score. Let $\theta_R$ be the incoming weights of these neurons and $\theta_R^{\mathrm{fresh}}$ a new sample from the initial distribution. A plain reset sets $\theta_R=\theta_R^{\mathrm{fresh}}$ and zeros the outgoing weights, but this changes the policy. We tried four ways to reset the neurons while keeping the policy, all optimized with $\mathcal{D}$.
 
-\emph{Joint KL and reset (Eq.~\ref{eq:joint}).} We move the selected weights toward fresh values while the whole actor
-is trained to keep its old action distribution $\pi_{\mathrm{old}}$,
-\begin{equation}
-\mathcal{L}_{\mathrm{joint}}=\mathbb{E}_{s\sim\mathcal{D}}\big[\KL(\pi_{\mathrm{old}}(\cdot|s)\,\|\,\pi_\theta(\cdot|s))\big]
-+\lambda\,\|\theta_R-\theta_R^{\mathrm{fresh}}\|^2,
+\emph{Joint KL and reset (Eq.~\ref{eq:joint})} We move the selected weights toward fresh values while the whole actor is trained to keep its old action distribution $\pi_{\mathrm{old}}$,
+\begin{equation} \mathcal{L}_{\mathrm{joint}}=\mathbb{E}_{s\sim\mathcal{D}}\big[\KL(\pi_{\mathrm{old}}(\cdot|s)\,\|\,\pi_\theta(\cdot|s))\big] + \lambda\,\|\theta_R-\theta_R^{\mathrm{fresh}}\|^2,
 \label{eq:joint}
 \end{equation}
-with $\lambda=0.1$. The other neurons can change to make up for the moving ones.
+with $\lambda=0.1$. We allow the other neurons to change to make up for the ones that were reset.
 
-\emph{Reset, then recover (Eq.~\ref{eq:recover}).} We first fully reset the selected neurons, and then train the actor
-to recover the old policy, with a margin term that stops the reset weights from simply moving back to their old values
-$\theta_R^{\mathrm{old}}$,
+\emph{Reset, then recover (Eq.~\ref{eq:recover})} We first fully reset the selected neurons, and then train the actor to recover the old policy, with a term that stops the reset weights from simply collapsing to their old values $\theta_R^{\mathrm{old}}$,
 \begin{equation}
-\mathcal{L}_{\mathrm{rec}}=\mathbb{E}_{s\sim\mathcal{D}}\big[\KL(\pi_{\mathrm{old}}\,\|\,\pi_\theta)\big]
-+\beta\big[m-\|\theta_R-\theta_R^{\mathrm{old}}\|^2\big]_+ ,
+\mathcal{L}_{\mathrm{rec}}=\mathbb{E}_{s\sim\mathcal{D}}\big[\KL(\pi_{\mathrm{old}}\,\|\,\pi_\theta)\big] + \beta\max(0,\big[m-\|\theta_R-\theta_R^{\mathrm{old}}\|^2\big]),
 \label{eq:recover}
 \end{equation}
-where $m$ is half the squared distance between the old and fresh weights and $\beta=1$.
+where $m$ is half the squared distance between the old and fresh weights and $\beta=1$. This makes sure the penalty only applies if the new weights are within half of the initial separation.
 
-\emph{Reset, recover and shrink.} We add a term $0.1\,\|\theta-\theta_0\|^2$ that pulls all actor weights toward their
-initial values $\theta_0$, and apply the same reset and recovery to the critic, which is trained to match its old
-value estimates.
+\emph{Reset, recover and shrink} We add a term $0.1\,\|\theta-\theta_0\|^2$ that pulls all actor weights toward their initial values $\theta_0$, and apply the same reset and recovery to the critic, which is trained to match its old value estimates.
 
-\emph{Reset and recover with L2-init.} We combine Eq.~\ref{eq:recover} with the L2-init regularizer
-\cite{kumar2024regenerative} during normal training.
+\emph{Reset and recover with L2-init} We combine Eq.~\ref{eq:recover} with the L2-init regularizer \cite{kumar2024regenerative} during normal training.
 
-All four keep the policy close to what it was, so they keep its confidence as well. Section~\ref{sec:results} shows
-that this is the likely reason they help so little.
+All four keep the policy close to what it was, so they keep its confidence as well. Section~\ref{sec:results} shows that this is the likely reason they help so little.
 
 \subsection{Method 2: periodic policy softening}
 Our second approach targets the policy's confidence directly. For a temperature $T>1$, the softened policy is
 \begin{equation}
 \pi_T(a\,|\,s)=\mathrm{softmax}\big(z(s)/T\big)_a\ \propto\ \pi(a\,|\,s)^{1/T}.
 \end{equation}
-It ranks the actions in the same order as $\pi$, but the gaps between their logits are $T$ times smaller, so the policy
-is less certain. Every $K$ steps we replace the policy with its softened version. We do this in two ways.
+It ranks the actions in the same order as $\pi$, but the policy is less certain. Every $K$ steps we replace the policy with its softened version. We do this in two ways.
 
-\emph{Soften by distillation.} We fix the teacher $\pi_T$ computed from the current logits, and train the whole actor
-for 200 Adam steps (learning rate $10^{-3}$, batch size 256) to minimize
-$\mathbb{E}_{s\sim\mathcal{D}}[\KL(\pi_T(\cdot|s)\,\|\,\pi_\theta(\cdot|s))]$. This is self-distillation with a softened
-teacher \cite{hinton2015distilling,yang2026internalize}.
+\emph{Soften by distillation} We fix the teacher $\pi_T$ computed from the current logits, and train the whole actor for 200 steps to minimize $\mathbb{E}_{s\sim\mathcal{D}}[\KL(\pi_T(\cdot|s)\,\|\,\pi_\theta(\cdot|s))]$. This is self-distillation with a softened teacher \cite{hinton2015distilling,yang2026internalize}.
 
-\emph{Soften the action head.} Since the logits are $z=Wh+b$, dividing $W$ and $b$ by $T$ gives logits $z/T$, which is
-exactly $\pi_T$ on every state, with no distillation and no data. We call this Head$/T$, and use $T=2$. The hidden
-layers are not changed at all, so everything the network has learned about the state is kept.
+\emph{Soften the action head} Since the logits are $z=Wh+b$, dividing $W$ and $b$ by $T$ gives logits $z/T$, which is exactly $\pi_T$ on every state, with no distillation and no data. We call this Head$/T$, and use $T=2$. The hidden layers are not changed at all, so everything the network has learned about the state is kept.
 
-\textbf{Why softening should help.} Suppose the task changes and a different action $a^\ast$ is now correct, while the
-policy gives it a small probability $p_0$ and still prefers the old action $a_{\mathrm{old}}$. The useful quantity is
-the logit gap $\Delta z=z_{a_{\mathrm{old}}}-z_{a^\ast}$, which is at most $\log(1/p_0)$. PPO's clipped objective stops
-rewarding an update once the probability ratio of a sampled action leaves $[1-\epsilon,1+\epsilon]$. So on the states
-it trains on, one update can raise $\pi(a^\ast)$ by about a factor of $1+\epsilon$ and lower $\pi(a_{\mathrm{old}})$ by
-about a factor of $1-\epsilon$. Looking only at the probability of $a^\ast$ would miss the second effect, which matters
-a lot with two actions, since lowering $\pi(a_{\mathrm{old}})$ from 0.99 to 0.79 raises $\pi(a^\ast)$ twentyfold.
-When both probabilities stay inside their clip ranges, the two effects together shrink the gap by at most
-$\log\frac{1+\epsilon}{1-\epsilon}$ per update. This is a reasonable heuristic with more than two actions, where the
-probability taken from $a_{\mathrm{old}}$ is spread over several actions, so closing the gap takes about
+\textbf{Why should softening help?} Suppose the task changes and a different action $a^\ast$ is now correct, while the policy gives it a small probability $p_0$ and still prefers the old action $a_{\mathrm{old}}$. The useful quantity is the logit gap $\Delta z=z_{a_{\mathrm{old}}}-z_{a^\ast}$, which is at most $\log(1/p_0)$. PPO's clipped objective stops rewarding an update once the probability ratio of a sampled action leaves $[1-\epsilon,1+\epsilon]$. So on the states it trains on, one update can raise $\pi(a^\ast)$ by about a factor of $1+\epsilon$ and lower $\pi(a_{\mathrm{old}})$ by about a factor of $1-\epsilon$. Looking only at the probability of $a^\ast$ would miss the second effect, which matters a lot with two actions, since lowering $\pi(a_{\mathrm{old}})$ from 0.99 to 0.79 raises $\pi(a^\ast)$ twentyfold. When both probabilities stay inside their clip ranges, the two effects together shrink the gap by at most $\log\frac{1+\epsilon}{1-\epsilon}$ per update. This is a reasonable heuristic with more than two actions, where the probability taken from $a_{\mathrm{old}}$ is spread over several actions, so closing the gap takes about
 \begin{equation}
 N(p_0)\approx\frac{\Delta z}{\log\frac{1+\epsilon}{1-\epsilon}}\lesssim\frac{\log(1/p_0)}{\log\frac{1+\epsilon}{1-\epsilon}}
 \label{eq:rate}
 \end{equation}
-updates, so recovery time grows with how confidently wrong the policy is. With only two actions the heuristic can fail, because $\pi(a^\ast)=1-\pi(a_{\mathrm{old}})$, so lowering
-$\pi(a_{\mathrm{old}})$ within its clip range can raise $\pi(a^\ast)$ far past $1+\epsilon$. In the example above the
-gap falls from 4.6 to 1.3 in one update, eight times more than the bound allows. In practice recovery is still slow,
-even on CartPole, for three reasons. Adam takes steps of bounded size, the gradient of a softmax output shrinks like $\pi(1-\pi)$ as the
-policy saturates \cite{mei2020escaping}, and with more than two actions a rarely chosen $a^\ast$ is seldom sampled at
-all, so it gets few direct updates. Softening with temperature $T$ divides $\Delta z$ by $T$ exactly, and it also makes
-$a^\ast$ more likely to be sampled and restores the size of its gradient. A fresh action head is
-the limit $T\to\infty$, which makes the policy uniform but throws away what the head had learned. Eq.~\ref{eq:rate} is a
-rough rate and not a strict bound, since PPO's probability ratios can move past the clip range through generalization
-across states and repeated epochs \cite{moalla2024norep}. The same reasoning motivates DAPO's larger upper clip
-\cite{yu2025dapo}.
+updates, so recovery time grows with how confidently wrong the policy is. With only two actions the heuristic can fail, because $\pi(a^\ast)=1-\pi(a_{\mathrm{old}})$, so lowering $\pi(a_{\mathrm{old}})$ within its clip range can raise $\pi(a^\ast)$ far past $1+\epsilon$. In the example above the gap falls from 4.6 to 1.3 in one update, eight times more than the bound allows. In practice recovery is still slow, even on CartPole, for three reasons: the Adam gradient steps are of bounded size, the gradient of a softmax output shrinks like $\pi(1-\pi)$ as the policy saturates \cite{mei2020escaping}, and with more than two actions a rarely chosen $a^\ast$ is seldom sampled at all, so it gets few direct updates. Softening with temperature $T$ divides $\Delta z$ by $T$ exactly, and it also makes $a^\ast$ more likely to be sampled and restores the size of its gradient. A fresh action head is the limit $T\to\infty$, which makes the policy uniform but throws away what the head had learned. Note that Eq.~\ref{eq:rate} is a rough rate and not a strict bound, since PPO's probability ratios can move past the clip range through generalization across states and repeated epochs \cite{moalla2024norep}.
+
+% The same reasoning motivates DAPO's larger upper clip \cite{yu2025dapo}.
 
 \section{Experiments}
 \subsection{How we test for plasticity loss}
-Plasticity is usually measured by training one network on a sequence of tasks that are each easy to learn from scratch,
-and checking whether later tasks are learned more slowly than earlier ones. In supervised learning the standard version
-is permuted MNIST, where the input pixels are shuffled with a new random permutation for each task
-\cite{dohare2024loss,kumar2024regenerative,elsayed2024upgd}. Lyle \emph{et al.} instead shuffle or change the targets
-\cite{lyle2023understanding}. In RL, Abbas \emph{et al.} switch between Atari games \cite{abbas2023loss}, Dohare
-\emph{et al.} and Grieco \emph{et al.} periodically change the friction of a simulated ant \cite{dohare2024loss,
-grieco2026bridging}, Zhou \emph{et al.} cycle the friction in MuJoCo tasks \cite{zhou2025stay}, and Juliani and Ash
-shuffle the input pixels of PPO agents between rounds \cite{juliani2024study}. Nisioti \emph{et al.} reverse the order
-of the discrete actions in CartPole and Acrobot \cite{nisioti2026neuroevolution}, which is the closest to our action
-shift.
+Plasticity is usually measured by training one network on a sequence of tasks that are each easy to learn from scratch, and checking whether later tasks are learned more slowly than earlier ones. In supervised learning the standard version is permuted MNIST, where the input pixels are shuffled with a new random permutation for each task \cite{dohare2024loss,kumar2024regenerative,elsayed2024upgd}. Lyle \emph{et al.} instead shuffle or change the targets \cite{lyle2023understanding}. In RL, Abbas \emph{et al.} switch between Atari games \cite{abbas2023loss}, Dohare \emph{et al.} and Grieco \emph{et al.} periodically change the friction of a simulated ant \cite{dohare2024loss,grieco2026bridging}, Zhou \emph{et al.} cycle the friction in MuJoCo tasks \cite{zhou2025stay}, and Juliani and Ash shuffle the input pixels of PPO agents between rounds \cite{juliani2024study}. Nisioti \emph{et al.} reverse the order of the discrete actions in CartPole and Acrobot \cite{nisioti2026neuroevolution}, which is the closest to our action shift.
 
-We follow this recipe with two kinds of task change. With an \emph{action shift}, a new random permutation is applied
-to the actions at each task, so the network's output $i$ now triggers a different action. With an \emph{observation
-shift}, a new random permutation is applied to the features of the state. The first task uses the identity permutation,
-and two tasks in a row never share a permutation. The environment's dynamics and rewards never change, so a network
-trained from scratch can learn every task equally well. The action shift is a clean test of output plasticity, since
-the best behavior for the new task is exactly the old behavior with relabeled actions, so an agent that has really
-learned the skill only needs to change its last layer. The observation shift is harder because the network must also
-learn new features.
+We follow this recipe with two kinds of task change. With an \emph{action shift}, a new random permutation is applied to the actions at each task, so the network's output $i$ now triggers a different action. With an \emph{observation shift}, a new random permutation is applied to the features of the state. The first task uses the identity permutation, and two tasks in a row never share a permutation. The environment's dynamics and rewards never change, so a network trained from scratch can learn every task equally well. The action shift is a clean test of output plasticity, since the best behavior for the new task is exactly the old behavior with relabeled actions, so an agent that has really learned the skill only needs to change its last layer. The observation shift is harder because the network must also learn new features.
 
-\subsection{Setup}
+\subsection{Setup \& Experimental Details}
 We use four environments with discrete actions: CartPole-v1, Acrobot-v1 and LunarLander-v3 from Gymnasium
-\cite{towers2024gymnasium}, and SpaceInvaders from MinAtar \cite{young2019minatar}, whose $10\times10\times6$ image we
-flatten into a vector. CartPole and Acrobot have 10 tasks of 100k steps each, and LunarLander and SpaceInvaders have 6
-tasks of 300k steps each. We use the PPO implementation from Stable-Baselines3 \cite{raffin2021sb3} with separate actor
-and critic networks of two hidden layers with 64 ReLU units, 8 parallel environments with 256 steps each per update
-(2048 steps), minibatches of 256, an entropy coefficient of 0.01, and the default values for everything else (learning
-rate $3\times10^{-4}$, 10 epochs, clip $\epsilon=0.2$). Interventions are applied every half task ($K=50$k or 150k
-steps), and every method with an intervention uses this same schedule. The methods are never told when a task
-changes, but since a task lasts exactly $2K$ steps, every second intervention falls on the first update of a new task.
-Section~\ref{sec:controls} tests how much this timing matters. Each method runs with 10 seeds.
+\cite{towers2024gymnasium}, and SpaceInvaders from MinAtar \cite{young2019minatar}, whose $10\times10\times6$ image we flatten into a vector. CartPole and Acrobot have 10 tasks of 100k steps each, and LunarLander and SpaceInvaders have 6 tasks of 300k steps each. We use the PPO implementation from Stable-Baselines3 \cite{raffin2021sb3} with separate actor and critic networks of two hidden layers with 64 ReLU units, 8 parallel environments with 256 steps each per update (2048 steps), minibatches of 256, an entropy coefficient of 0.01, and the default values for everything else (learning rate $3\times10^{-4}$, 10 epochs, clip $\epsilon=0.2$). Interventions are applied every half task ($K=50$k or 150k steps), and every method with an intervention uses this same schedule. The methods are never told when a task
+changes, but since a task lasts exactly $2K$ steps, every second intervention falls on the first update of a new task. Section~\ref{sec:controls} tests how much this timing matters. Each method runs with 10 seeds.
 
-We compare against the following baselines. \emph{Vanilla PPO} uses no intervention. \emph{L2-init} adds a penalty of
-$10^{-3}\|\theta-\theta_0\|^2$ to every gradient step \cite{kumar2024regenerative}. \emph{ReDo} reinitializes the 10\%
-of actor neurons with the lowest score and zeros their outgoing weights \cite{sokar2023dormant}. \emph{Entropy bonus}
-raises the entropy coefficient to 0.05 or 0.1, which tests whether softening is simply more exploration. \emph{P3O}
-\cite{zhou2025stay} cyclically resets the incoming weights of 10\% of the neurons in each hidden layer, then distills
-the old policy into the network with its weighted two-way KL ($\alpha=0.4$) while the reset neurons are frozen, until
-the loss falls below 0.01 or 1000 steps pass. The original P3O resets 1\% of the neurons in much larger networks, so
-we raised the rate for our 64-unit layers.
+We compare against the following baselines. \emph{Vanilla PPO} uses no intervention. \emph{L2-init} adds a penalty of $10^{-3}\|\theta-\theta_0\|^2$ to every gradient step \cite{kumar2024regenerative}. \emph{ReDo} reinitializes the 10\% of actor neurons with the lowest score and zeros their outgoing weights \cite{sokar2023dormant}. \emph{Entropy bonus} raises the entropy coefficient to 0.05 or 0.1, which tests whether softening is simply more exploration. \emph{P3O} \cite{zhou2025stay} cyclically resets the incoming weights of 10\% of the neurons in each hidden layer, then distills the old policy into the network with its weighted two-way KL ($\alpha=0.4$) while the reset neurons are frozen, until the loss falls below 0.01 or 1000 steps pass. The original P3O resets 1\% of the neurons in much larger networks, so we raised the rate for our 64-unit layers.
 
-Our main metric is the time-averaged return, which is the area under the training curve. We split each task into 10
-equal bins, average the episode returns in each bin, and then average over all bins. This rewards an agent that
-recovers quickly after each switch and not only one that ends well. We report the mean and standard error over seeds.
+Our main metric is the time-averaged return over tasks, which is the area under the training curve. We split each task into 10 equal bins, average the episode returns in each bin, and then average over all bins. This rewards an agent that recovers quickly after each switch and not only one that ends well. We report the mean and standard error over seeds.
 
-To study what happens at a task switch in more detail, we also run a \emph{branching experiment} on the action shift.
-We train vanilla PPO with 5 seeds and save the network right before tasks 2, 4 and 6. From each saved network we start
-the next task in eight ways: continuing as usual, replacing the action head with a fresh one, training a fresh network,
-softening by distillation with $T\in\{1.5,2,4,8\}$, and Head$/2$. Each branch trains for one task. For each branch we
-also record the probability the policy gives to the correct action right after the switch, where the correct action is
-the old greedy action relabeled under the new permutation.
+To study what happens at a task switch in more detail, we also run a \emph{branching experiment} on the action shift. We train vanilla PPO with 5 seeds and save the network right before tasks 2, 4 and 6. From each saved network we start the next task in eight ways: continuing as usual, replacing the action head with a fresh one, training a fresh network, softening by distillation with $T\in\{1.5,2,4,8\}$, and Head$/2$. Each branch trains for one task. For each branch we also record the probability the policy gives to the correct action right after the switch, where the correct action is the old greedy action relabeled under the new permutation.
 
 \section{Results}
 \label{sec:results}
@@ -299,66 +125,43 @@ the old greedy action relabeled under the new permutation.
 \begin{figure*}[t]
 \centering
 \includegraphics[width=\textwidth]{branches.png}
-\caption{Branching experiment. Starting from vanilla PPO networks saved at a task switch, the plot shows how quickly
-each starting point learns the next task. Returns are normalized so that 0 is the starting level of a fresh network and
-1 is the level reached before the switch. Continuing to train (blue) is slower than a fresh network (gray) on CartPole
-and LunarLander, while a fresh action head on the old hidden layers (orange) is the fastest everywhere.}
+\caption{Branching experiment. Starting from vanilla PPO networks saved at a task switch, the plot shows how quickly each starting point learns the next task. Returns are normalized so that 0 is the starting level of a fresh network and 1 is the level reached before the switch. Continuing to train (blue) is slower than a fresh network (gray) on CartPole and LunarLander, while a fresh action head on the old hidden layers (orange) is the fastest everywhere.}
 \label{fig:branches}
 \end{figure*}
 
 \subsection{PPO loses plasticity in our settings}
-Fig.~\ref{fig:branches} shows that a trained vanilla PPO network can learn a new task more slowly than a network that
-has never been trained. On CartPole the trained network needs 72k steps on average to reach 80\% of its pre-switch
-return, while a fresh network needs 57k. On LunarLander the trained network recovers within one task in only 40\% of
-the branches, while a fresh network recovers in 80\%. Fig.~\ref{fig:curves} shows the same effect over a full run.
-Vanilla PPO recovers more slowly after each switch than the other methods, and on LunarLander its return at the end of
-each task gets worse as tasks go by.
+Fig.~\ref{fig:branches} shows that a trained vanilla PPO network can learn a new task more slowly than a network that has never been trained. On CartPole the trained network needs $\sim$72k steps on average to reach 80\% of its pre-switch return, while a fresh network needs $\sim$57k. On LunarLander the trained network recovers within one task in only 40\% of the branches, while a fresh network recovers in 80\%. Fig.~\ref{fig:curves} shows the same effect over a full run. Vanilla PPO recovers more slowly after each switch than the other methods, and on LunarLander its return at the end of each task gets worse as tasks go by.
 
 \begin{figure*}[t]
 \centering
 \includegraphics[width=0.92\textwidth]{curves_actions.png}
-\caption{Training return under the action shift (mean and standard error over 10 seeds). Dotted lines mark task
-switches. Head$/2$ (dark green) recovers fastest after most switches, and on LunarLander and SpaceInvaders it keeps
-improving from task to task.}
+\caption{Training return under the action shift (mean and standard error over 10 seeds). Dotted lines mark task switches. Head$/2$ (dark green) recovers fastest after most switches, and on LunarLander and SpaceInvaders it keeps improving from task to task.}
 \label{fig:curves}
 \end{figure*}
 
-\subsection{What causes it}
-\textbf{Dead neurons.} The fraction of dead actor neurons in vanilla PPO grows over training, for example from 12\% to
-30\% on LunarLander. However, Fig.~\ref{fig:mechanism} (bottom) shows that the fraction of dead neurons at the end of a
-task does not predict the return on the next task, with rank correlations between $-0.00$ and $+0.11$ on the four
-environments. On SpaceInvaders under the action shift, fewer than 2\% of actor neurons are dead at the end of a task on average, so
-there is little for a reset method to fix there in the first place. ReDo cuts the number of dead neurons roughly in half, yet it performs about the same as vanilla PPO
-on three of the four environments (Table~\ref{tab:actions}).
+\subsection{What causes the plasticity loss?}
+\textbf{Dead neurons} The fraction of dead actor neurons in vanilla PPO grows over training, for example from 12\% to 30\% on LunarLander. However, Fig.~\ref{fig:mechanism} (bottom) shows that the fraction of dead neurons at the end of a task does not predict the return on the next task. On SpaceInvaders under the action shift, fewer than 2\% of actor neurons are dead at the end of a task on average, so there is little for a reset method to fix there in the first place. ReDo cuts the number of dead neurons roughly in half, yet it performs about the same as vanilla PPO on three of the four environments (Table~\ref{tab:actions}).
 
-\textbf{Weight growth.} The norm of vanilla PPO's weights roughly triples over a LunarLander run. L2-init is the only
-method that stops this growth, and it helps on LunarLander and Acrobot, but it hurts on SpaceInvaders, where pulling the
-weights toward their starting values also slows normal learning.
+\textbf{Weight growth} The norm of vanilla PPO's weights roughly triples over a LunarLander run. L2-init is the only method that stops this growth, and it helps on LunarLander and Acrobot, but it hurts on SpaceInvaders, where pulling the weights toward their starting values also slows normal learning.
 
-\textbf{Overconfident outputs.} Fig.~\ref{fig:mechanism} (top) shows the average probability of the policy's most likely
-action. For vanilla PPO this keeps rising over training, for example from 0.75 to 0.86 on SpaceInvaders, so the policy
-becomes more and more committed to its current choices. This is the quantity that softening targets.
+\textbf{Overconfident outputs} Fig.~\ref{fig:mechanism} (top) shows the average probability of the policy's most likely action. For vanilla PPO this keeps rising over training, for example from 0.75 to 0.86 on SpaceInvaders, so the policy becomes more and more committed to its current choices. This is the quantity that softening helps target.
 
 \begin{figure*}[t]
 \centering
 \includegraphics[width=0.92\textwidth]{mechanism.png}
-\caption{Top: average probability of the most likely action. Vanilla PPO becomes more confident over training, while
-softening keeps the policy less confident between interventions. Bottom: for vanilla PPO, the fraction of dead actor
-neurons at the end of each task against the mean return on the next task. The two are not related.}
+\caption{Top: average probability of the most likely action. Vanilla PPO becomes more confident over training, while softening keeps the policy less confident between interventions. Bottom: for vanilla PPO, the fraction of dead actor neurons at the end of each task against the mean return on the next task.}
 \label{fig:mechanism}
 \end{figure*}
 
 \subsection{Policy-preserving resets help only a little}
-Table~\ref{tab:resets} shows Method 1 on the action shift. Joint KL and reset (Eq.~\ref{eq:joint}) performs about the
-same as vanilla PPO on three environments. Reset then recover (Eq.~\ref{eq:recover}) beats vanilla PPO on CartPole and
-LunarLander and beats ReDo on LunarLander, although on LunarLander it stays well below L2-init. Adding the shrink term made results worse, and
-adding L2-init helped on CartPole, Acrobot and LunarLander but gave the worst SpaceInvaders result of the group. We
-think these methods fail for two reasons that the previous section makes clear. They fix dead neurons, which do not
-predict performance, and they are designed to keep the policy exactly as it was, so they also keep its overconfidence.
-Joint KL and reset, for example, only moved the selected weights about a quarter of the way toward fresh values before
-the KL term stopped it. When we keep Eq.~\ref{eq:recover} but use a softened teacher ($T=2$), the same method jumps from
-291 to 351 on CartPole and from $-138$ to 27 on LunarLander, which shows that the useful part is the softening and not
-the reset.
+Table~\ref{tab:resets} and Fig.~\ref{fig:curves_resets} show Method 1 on the action shift. Joint KL and reset (Eq.~\ref{eq:joint}) performs about the same as vanilla PPO on three environments. Reset then recover (Eq.~\ref{eq:recover}) beats vanilla PPO on CartPole and LunarLander and beats ReDo on LunarLander, although on LunarLander it stays well below L2-init. Adding the shrink term made results worse, and adding L2-init helped on CartPole, Acrobot and LunarLander but gave the worst SpaceInvaders result of the group. We think these methods fail for two reasons that the previous section makes clear. They fix dead neurons, which however do not predict performance, and they are designed to keep the policy exactly as it was, so they also keep its overconfidence. Joint KL and reset, for example, only moved the selected weights about a quarter of the way toward fresh values before the KL term stopped it. When we keep Eq.~\ref{eq:recover} but use a softened teacher ($T=2$), the same method jumps from 291 to 351 on CartPole and from $-138$ to 27 on LunarLander, which shows that the useful part is the softening and not the reset.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.92\textwidth]{curves_resets.png}
+\caption{Training return of Method 1 under the action shift (mean and standard error over 10 seeds). Dotted lines mark task switches. The variant with a softened teacher (dark gray) recovers fastest after most switches.}
+\label{fig:curves_resets}
+\end{figure*}
 
 \begin{table}[t]
 \centering
@@ -367,7 +170,7 @@ the reset.
 \resizebox{\columnwidth}{!}{%
 \begin{tabular}{lrrrr}
 \toprule
-Method & CartPole & Acrobot & LunarLander & SpaceInv. \\
+Method & CartPole & Acrobot & LunarLander & SpaceInv \\
 \midrule
 Vanilla PPO & $213\pm7$ & $-244\pm12$ & $-178\pm31$ & $15.8\pm0.6$ \\
 ReDo & $290\pm7$ & $-228\pm11$ & $-188\pm31$ & $15.2\pm0.4$ \\
@@ -382,44 +185,23 @@ Reset, recover, softened teacher & $351\pm2$ & $-163\pm5$ & $27\pm2$ & $15.7\pm0
 \end{tabular}}
 \end{table}
 
-\subsection{The skill is locked, not lost}
-The branching experiment (Fig.~\ref{fig:branches}) separates the hidden layers from the action head. If the network had
-truly lost its ability to learn, a fresh action head on top of the old hidden layers would learn no faster than a fresh
-network. Instead it is the fastest starting point on every environment. On CartPole it reaches 80\% of the pre-switch
-return in 18k steps, compared to 57k for a fresh network and 72k for continuing. On LunarLander its normalized area under
-the curve is 1.41, compared to 0.93 for a fresh network and $-0.03$ for continuing. So the hidden layers still hold a
-skill that is useful for the new task, which in the action shift is exactly the old skill with new labels. What slows
-the agent down is that the action head is confidently committed to the old labels.
+\subsection{The skill is locked}
+The branching experiment (Fig.~\ref{fig:branches}) separates the hidden layers from the action head. Replacing the action head with a fresh one is the fastest starting point on every environment suggesting that the hidden layers learnt something useful to translate to the new task. On CartPole it reaches 80\% of the pre-switch return in 18k steps, compared to 57k for a fresh network and 72k for continuing. On LunarLander its normalized area under the curve is 1.41, compared to 0.93 for a fresh network and $-0.03$ for continuing. So the hidden layers still hold a skill that is useful for the new task.
 
-Softening at the switch also helps, and it helps more as the temperature grows. On CartPole, recovery takes 48k steps
-with $T=1.5$, 43k with $T=2$, 35k with $T=4$ and 31k with $T=8$, and Acrobot shows the same order. Fig.~\ref{fig:theory}
-compares recovery time with the negative log probability of the correct action right after the switch. The two are
-strongly related on CartPole and Acrobot (rank correlations of 0.78 and 0.65), and most points lie above the rate from
-Eq.~\ref{eq:rate}, which acts as a rough lower bound. The relationship is weak on LunarLander and SpaceInvaders (0.14 and
-0.16), where the reward is noisier and recovery depends on more than the first few updates. So the argument explains
-the simpler environments well and the harder ones only partly.
+Softening at the switch also helps, and it helps more as the temperature grows. On CartPole, recovery takes 48k steps with $T=1.5$, 43k with $T=2$, 35k with $T=4$ and 31k with $T=8$, and Acrobot shows the same order. Fig.~\ref{fig:theory} compares recovery time with the negative log probability of the correct action right after the switch. The two are strongly related on CartPole and Acrobot (rank correlations of 0.78 and 0.65), and most points lie above the rate from
+Eq.~\ref{eq:rate}, which acts as a rough lower bound. The relationship is weak on LunarLander and SpaceInvaders (0.14 and 0.16), where the reward is noisier and sparse and recovery depends on more than the first few updates. So our argument explains the simpler environments well but  however only applies partly to the more complex tasks.
 
-A fresh action head is the best option when we know a task has changed, but it requires that knowledge and it throws
-away the current policy, which can be costly when the task has not actually changed. Softening keeps the policy's ranking
-of actions and can be applied on a schedule, so it is the version of the same idea that we use as our method. As the
-control ablations below show, softening still works best when it happens close to a switch.
+A fresh action head is the best option when we know a task has changed, but it requires that knowledge and it throws away the current policy, which can be costly when the task has not actually changed. Softening keeps the policy's ranking of actions and can be applied on a schedule. As the control ablations in Section \ref{sec:controls} show, softening still works best when it happens close to a switch.
 
 \begin{figure*}[t]
 \centering
 \includegraphics[width=\textwidth]{theory.png}
-\caption{Steps needed to reach 80\% of the pre-switch return against the negative log probability of the correct action
-right after the switch, for every branch. The dashed line is the rate from Eq.~\ref{eq:rate}. Branches that start more
-confidently wrong take longer to recover.}
+\caption{Steps needed to reach 80\% of the pre-switch return against the negative log probability of the correct action right after the switch, for every branch. The dashed line is the rate from Eq.~\ref{eq:rate}. Branches that start more confidently wrong take longer to recover.}
 \label{fig:theory}
 \end{figure*}
 
 \subsection{Periodic softening beats the baselines}
-Table~\ref{tab:actions} shows the main results under the action shift. Head$/2$ has the best time-averaged return on
-CartPole, LunarLander and SpaceInvaders, and softening by distillation with $T=4$ is best on Acrobot. The gains are
-largest on LunarLander, where Head$/2$ reaches 71 compared to $-18$ for the entropy bonus, the strongest baseline there, $-47$ for P3O, and $-178$ for vanilla
-PPO. Fig.~\ref{fig:curves} shows that Head$/2$ is also the only method whose return keeps rising from task to task on
-CartPole, LunarLander and SpaceInvaders. On SpaceInvaders its return in the last task is 21.0, compared to 16.6 for
-vanilla PPO and 17.0 for P3O.
+Table~\ref{tab:actions} shows the main results under the action shift. Head$/2$ has the best time-averaged return on CartPole, LunarLander and SpaceInvaders, and softening by distillation with $T=4$ is best on Acrobot. The gains are largest on LunarLander, where Head$/2$ reaches 71 compared to $-18$ for the entropy bonus, the strongest baseline there, $-47$ for P3O, and $-178$ for vanilla PPO. Fig.~\ref{fig:curves} shows that Head$/2$ is also the only method whose return keeps rising from task to task on CartPole, LunarLander and SpaceInvaders. On SpaceInvaders its return in the last task is 21.0, compared to 16.6 for vanilla PPO and 17.0 for P3O.
 
 \begin{table}[t]
 \centering
@@ -428,7 +210,7 @@ vanilla PPO and 17.0 for P3O.
 \resizebox{\columnwidth}{!}{%
 \begin{tabular}{lrrrr}
 \toprule
-Method & CartPole & Acrobot & LunarLander & SpaceInv. \\
+Method & CartPole & Acrobot & LunarLander & SpaceInv \\
 \midrule
 Vanilla PPO & $213\pm7$ & $-244\pm12$ & $-178\pm31$ & $15.8\pm0.6$ \\
 L2-init & $244\pm3$ & $-205\pm9$ & $-55\pm12$ & $13.3\pm0.2$ \\
@@ -444,14 +226,14 @@ Head$/2$ (ours) & $\mathbf{379\pm2}$ & $-167\pm6$ & $\mathbf{71\pm5}$ & $\mathbf
 \end{tabular}}
 \end{table}
 
-Table~\ref{tab:obs} shows the observation shift, where the network must learn new features and not only new labels.
-Softening by distillation is best on Acrobot and LunarLander and close to the best on CartPole, where P3O is slightly
-ahead, and on SpaceInvaders, where L2-init is slightly ahead. So softening still helps when the old skill cannot be
-reused directly, although its advantage is smaller than under the action shift, and the simpler Head$/2$ is a little
-behind the distilled version on three of the four environments. We think this crossover comes from which layers each
-version changes. Head$/2$ leaves the hidden layers untouched, which is ideal under the action shift because the old
-features are exactly what the new task needs. Softening by distillation trains the whole actor, so it also nudges the
-hidden layers, which helps when the inputs have been shuffled and the features must change anyway.
+Table~\ref{tab:obs} and Fig.~\ref{fig:curves_obs} show the observation shift, where the network must learn new features and not only new labels. Softening by distillation is best on Acrobot and LunarLander and close to the best on CartPole, where P3O is slightly ahead, and on SpaceInvaders, where L2-init is slightly ahead. So softening still helps when the old skill cannot be reused directly, although its advantage is smaller than under the action shift, and the simpler Head$/2$ is a little behind the distilled version on three of the four environments. We think this crossover comes from which layers each version changes. Head$/2$ leaves the hidden layers untouched, which is ideal under the action shift because the old features are exactly what the new task needs. Softening by distillation trains the whole actor, so it also nudges the hidden layers, which helps when the inputs have been shuffled and the features must change anyway.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.92\textwidth]{curves_obs.png}
+\caption{Training return under the observation shift (mean and standard error over 10 seeds). Dotted lines mark task switches. Softening by distillation (red) and Head$/2$ (dark green) recover faster than vanilla PPO (blue) after most switches, most clearly on LunarLander.}
+\label{fig:curves_obs}
+\end{figure*}
 
 \begin{table}[t]
 \centering
@@ -460,7 +242,7 @@ hidden layers, which helps when the inputs have been shuffled and the features m
 \resizebox{\columnwidth}{!}{%
 \begin{tabular}{lrrrr}
 \toprule
-Method & CartPole & Acrobot & LunarLander & SpaceInv. \\
+Method & CartPole & Acrobot & LunarLander & SpaceInv \\
 \midrule
 Vanilla PPO & $267\pm8$ & $-232\pm8$ & $-92\pm23$ & $10.6\pm0.4$ \\
 L2-init & $294\pm5$ & $-188\pm7$ & $5\pm15$ & $\mathbf{12.6\pm0.1}$ \\
@@ -475,44 +257,24 @@ Head$/2$ (ours) & $324\pm6$ & $-175\pm7$ & $21\pm8$ & $12.4\pm0.2$ \\
 \end{tabular}}
 \end{table}
 
-\textbf{Softening is not just more exploration.} A larger entropy bonus also lowers the policy's confidence, even more
-than softening does (Fig.~\ref{fig:mechanism}, top). It helps on Acrobot, but it is worse than softening on CartPole and
-LunarLander under both shifts, and it hurts SpaceInvaders, where a coefficient of 0.1 drops the return from 15.8 to 11.8
-under the action shift and from 10.6 to 9.4 under the observation shift. An entropy bonus pushes against
-confidence at every update, so the agent can never fully commit to a good policy. Softening only lowers the confidence
-every half task, and between interventions the agent is free to become confident again.
+\textbf{Softening is not just more exploration} A larger entropy bonus also lowers the policy's confidence, even more than softening does (Fig.~\ref{fig:mechanism}, top). It helps on Acrobot, but it is worse than softening on CartPole and LunarLander under both shifts, and it hurts SpaceInvaders, where a coefficient of 0.1 drops the return from 15.8 to 11.8 under the action shift and from 10.6 to 9.4 under the observation shift. An entropy bonus pushes against confidence at every update, so the agent can never fully commit to a good policy. Softening only lowers the confidence every half task, and between interventions the agent is free to become confident again.
 
-\textbf{Ablations.} Adding a neuron reset before softening gives about the same result as softening alone
-(Table~\ref{tab:resets}, last row), so the reset is not needed. Dividing the action head by the temperature is as good as
-or better than softening by distillation under the action shift, and it is cheaper. A higher temperature helps on
-CartPole, Acrobot and LunarLander, while $T=4$ is slightly worse than $T=2$ on SpaceInvaders, so the best temperature
-depends on the environment.
+\textbf{Ablations} Adding a neuron reset before softening does not help much (Table~\ref{tab:resets}, last row), so the reset is not needed. However, the temperature may have to be tuned to the environment.
 
 \subsection{Control ablations}
 \label{sec:controls}
-Two details of our setup could explain part of the gains, so we tested both on CartPole and LunarLander under the
-action shift (Table~\ref{tab:controls}). The first is that every intervention also clears Adam's state, which vanilla
-PPO never does. Clearing Adam alone on the same schedule does help, raising vanilla PPO from 213 to 282 on CartPole and
-from $-178$ to $-144$ on LunarLander. Head$/2$ without clearing Adam reaches 330 and 52, which is still well above
-vanilla PPO with Adam resets and above every baseline in Table~\ref{tab:actions}. So softening helps on its own, and
-the Adam reset adds to it.
+Two details of our setup could explain part of the gains, so we tested both on CartPole and LunarLander under the action shift (Table~\ref{tab:controls}, Fig.~\ref{fig:curves_controls}). The first is that every intervention also clears Adam's state (the optimizer state), which vanilla PPO never does. Clearing Adam alone on the same schedule does help, raising vanilla PPO from 213 to 282 on CartPole and from $-178$ to $-144$ on LunarLander. Head$/2$ without clearing Adam reaches 330 and 52, which is still well above vanilla PPO with Adam resets and above every baseline in Table~\ref{tab:actions}. So softening helps on its own, and the Adam reset adds to it.
 
-The second detail is timing. With our schedule, every second intervention lands on a task switch. When we shift the
-schedule by $K/2$, so that softening happens a quarter of a task before each switch and never on one, Head$/2$ drops
-from 379 to 302 on CartPole and from 71 to 2 on LunarLander. On LunarLander this is still better than every baseline,
-including P3O ($-47$) and the entropy bonus ($-18$), but on CartPole it falls slightly below P3O (317). Part of the
-benefit therefore comes from softening right when a task changes, which fits our explanation, since the policy has a
-quarter of a task to become confident again before the switch. The baselines that intervene (ReDo, P3O and our
-Method 1) used the same aligned schedule as softening, so the main comparison is fair, but the headline numbers for
-softening should be read as the result of a well-timed intervention.
+The second detail is timing. With our schedule, every second intervention lands on a task switch. When we shift the schedule by $K/2$, so that softening happens a quarter of a task before each switch and never on one, Head$/2$ drops from 379 to 302 on CartPole and from 71 to 2 on LunarLander. On LunarLander this is still better than every baseline, including P3O ($-47$) and the entropy bonus ($-18$), but on CartPole it falls slightly below P3O (317). Part of the benefit therefore comes from softening right when a task changes, which fits our explanation, since the policy has a quarter of a task to become confident again before the switch. The baselines that intervene (ReDo, P3O and our Method 1) used the same aligned schedule as softening, so the main comparison is fair; however, the best results for softening should be read as the result of a well-timed intervention.
 
-If the policy only needs to be soft when a task changes, then softening more often should work without lining up with
-the switches. We tested this by softening four times per task instead of two, again shifted so that no softening falls
-on a switch (the last one comes an eighth of a task before it). This schedule also clears Adam twice as often, but the Adam-kept result above shows that softening does most of the
-work. It recovers most of the gap, reaching 346 on CartPole
-and 51 on LunarLander, which is above every baseline on both environments. Compared with the default schedule, it keeps
-about 80\% of the gain over vanilla PPO on CartPole and about 90\% on LunarLander, without any alignment to the task
-switches.
+Regardless, if the policy only needs to be soft when a task changes, then softening more often should work without lining up with the switches. We tested this by softening four times per task instead of two, again shifted so that no softening falls on a switch (the last one comes an eighth of a task before it). This schedule also clears Adam twice as often, but the Adam-kept result above shows that softening does most of the work. It recovers most of the gap, reaching 346 on CartPole and 51 on LunarLander, which is above every baseline on both environments. Compared with the default schedule, it keeps about 80\% of the gain over vanilla PPO on CartPole and about 90\% on LunarLander, without any alignment to the task switches.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.92\textwidth]{curves_controls.png}
+\caption{Training return of the control ablations under the action shift (mean and standard error over 10 seeds). Dotted lines mark task switches. Every Head$/2$ variant stays above vanilla PPO with or without periodic Adam resets, and softening every quarter task (dark gray) nearly matches the default schedule (green) without being aligned to the switches.}
+\label{fig:curves_controls}
+\end{figure*}
 
 \begin{table}[t]
 \centering
@@ -534,22 +296,16 @@ Head$/2$ (default) & $379\pm2$ & $71\pm5$ \\
 
 \subsection{Softening without task switches}
 \label{sec:noswitch}
-Softening repeatedly lowers the confidence that PPO builds up, so it could slow down ordinary learning on a single task.
-To measure this cost, we ran the main methods with exactly the same step budget and intervention schedule, but without
-ever changing the task (Table~\ref{tab:noswitch}). On a fixed task, Head$/2$ costs little. It is within 2\% of vanilla
-PPO on CartPole, where every method is close to the maximum return of 500, and 5\% below it on Acrobot. On LunarLander
-it is 19\% above vanilla PPO, and L2-init and P3O are above it too, so on this environment occasional regularization helps even
-without a task change. SpaceInvaders shows the largest cost, where Head$/2$ is 15\% below vanilla PPO. Softening by
-distillation behaves the same way, with slightly larger costs on CartPole, Acrobot and SpaceInvaders.
+Softening repeatedly lowers the confidence that PPO builds up, so it could slow down ordinary learning on a single task. To measure this cost, we ran the main methods with exactly the same step budget and intervention schedule, but without ever changing the task (Table~\ref{tab:noswitch}, Fig.~\ref{fig:curves_none}). On a fixed task, Head$/2$ costs little. It is within 2\% of vanilla PPO on CartPole, where every method is close to the maximum return of 500, and 5\% below it on Acrobot. On LunarLander it is 19\% above vanilla PPO, and L2-init and P3O are above it too, so on this environment occasional regularization helps even without a task change. SpaceInvaders shows the largest cost, where Head$/2$ is 15\% below vanilla PPO. Softening by distillation behaves the same way, with slightly larger costs on CartPole, Acrobot and SpaceInvaders. Fig.~\ref{fig:curves_none} shows where the cost comes from. Each softening causes a short dip in return, after which the policy quickly becomes confident again, so the return keeps climbing between interventions.
 
-The cost of softening is also smaller than that of the other methods that limit the policy or the weights. The entropy
-bonus lowers the return by 7\% on Acrobot, 35\% on LunarLander and 36\% on SpaceInvaders, and L2-init lowers it by 46\%
-on SpaceInvaders, while Head$/2$ stays within about 15\% of vanilla PPO on every environment. The difference is that softening
-only acts every half task, so the policy is free to become confident again between interventions, while the entropy
-bonus and L2-init act at every update. So softening does not degrade normal single-task learning as much as these
-methods, and under task switches, where Head$/2$ beats vanilla PPO on all four environments
-(Table~\ref{tab:actions}), its benefit far outweighs this cost. On SpaceInvaders, for example, Head$/2$ goes from 15\%
-below vanilla PPO without switches to the best method under the action shift.
+The cost of softening is also smaller than that of the other methods that limit the policy or the weights. The entropy bonus lowers the return by 7\% on Acrobot, 35\% on LunarLander and 36\% on SpaceInvaders, and L2-init lowers it by 46\% on SpaceInvaders, while Head$/2$ stays within about 15\% of vanilla PPO on every environment. The difference is that softening only acts every half task, so the policy is free to become confident again between interventions, while the entropy bonus and L2-init act at every update. So softening does not degrade normal single-task learning as much as these methods, and under task switches, where Head$/2$ beats vanilla PPO on all four environments (Table~\ref{tab:actions}), its benefit far outweighs this cost. On SpaceInvaders, for example, Head$/2$ goes from 15\% below vanilla PPO without switches to the best method under the action shift.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.92\textwidth]{curves_none.png}
+\caption{Training return without task switches (mean and standard error over 10 seeds), with the same step budget and intervention schedule as Fig.~\ref{fig:curves}. Head$/2$ (dark green) dips briefly after each softening and then recovers. The entropy bonus (yellow) stays well below vanilla PPO on LunarLander and SpaceInvaders, and L2-init (orange) on SpaceInvaders.}
+\label{fig:curves_none}
+\end{figure*}
 
 \begin{table}[t]
 \centering
@@ -574,56 +330,22 @@ Head$/2$ (ours) & $470\pm1$ & $-110\pm1$ & $172\pm11$ & $28.9\pm0.4$ \\
 \end{tabular}}
 \end{table}
 
+
 \section{Discussion}
-Our results suggest a different picture of plasticity loss in PPO from the one most methods are built on. In our
-settings, the agent does not mainly lose its ability to learn because its neurons die or its weights grow. It loses it
-because PPO steadily makes the policy more confident about the current task, and once the task changes, the clipped
-update can only move probability toward the new correct action at a limited rate per update. The agent has learned to
-do well on the current task, and in doing so it has locked a reusable skill behind an output layer that is committed to
-that task. The fresh action head experiment shows that the skill is still there, and softening shows that we can unlock
-it without throwing the policy away. Our control ablations add an important qualification. Softening helps most when it
-happens near a switch, because what matters is how confident the policy is at the moment the task changes. A fixed
-schedule that is not lined up with the switches keeps about 70\% of the gain over vanilla PPO on LunarLander and about
-half of it on CartPole. Softening twice as often, still out of line with the switches, brings this back to about 90\%
-and 80\%, so a schedule that softens often enough does not need to know when tasks change.
+Our results suggest a different picture of plasticity loss in PPO from the one most methods are built on. In our settings, the agent does not mainly lose its ability to learn because its neurons die or its weights grow. It loses it because PPO steadily makes the policy more confident about the current task, and once the task changes, the clipped update can only move probability toward the new correct action at a limited rate per update. The agent has learned to do well on the current task, and in doing so it has locked a reusable skill behind an output layer that is committed to that task. The fresh action head experiment shows that the skill is still there, and softening shows that we can unlock it without throwing the policy away. Our control ablations add an important qualification. Softening helps most when it happens near a switch, because what matters is how confident the policy is at the moment the task changes. A fixed schedule that is not lined up with the switches keeps about 70\% of the gain over vanilla PPO on LunarLander and about half of it on CartPole. Softening twice as often, still out of line with the switches, brings this back to about 90\% and 80\%, so a schedule that softens often enough does not need to know when tasks change.
 
-This also explains why our first approach did not work. Policy-preserving resets were designed to renew neurons
-while changing the policy as little as possible. That is the right goal if dead neurons are the problem, but in our
-settings it means the method carefully preserves the very overconfidence that slows learning. Once we changed the
-teacher in the same method to a softened policy, it became one of the best methods. We see softening as a form of
-knowledge transfer from the agent to itself. As in distillation with a temperature \cite{hinton2015distilling}, the
-softened teacher keeps the ranking of actions, which is the skill, while removing the extreme confidence that only
-helped on the current task.
+This also explains why our first approach did not work. Policy-preserving resets were designed to renew neurons while changing the policy as little as possible. That is the right goal if dead neurons are the problem, but in our settings it means the method carefully preserves the very overconfidence that slows learning. Once we changed the teacher in the same method to a softened policy, it became one of the best methods. We see softening as a form of knowledge transfer from the agent to itself. As in distillation with a temperature \cite{hinton2015distilling}, the
+softened teacher keeps the ranking of actions, which is the skill, while removing the extreme confidence that only helped on the current task.
 
-\textbf{Limitations.} Our study has several limits. We only use discrete actions, and for continuous control the
-equivalent of softening would be widening the Gaussian policy, as in Grieco \emph{et al.} \cite{grieco2026bridging}. Our
-networks are small (two layers of 64 units) and our runs are short, and dead neurons and weight growth may matter more
-for larger networks and longer training \cite{lyle2024disentangling,dohare2024loss}. We used one PPO configuration and
-did not tune the temperature or the schedule for each environment, and we had to adapt P3O's reset rate to our small
-networks. The rate argument in Eq.~\ref{eq:rate} is a heuristic that fits two environments well and two only weakly.
-It also ignores the critic. Right after a switch, PPO's separate critic still predicts values for the old task, so the
-advantages are noisy at first, which likely adds to the slower and noisier recovery on LunarLander and SpaceInvaders.
-None of our softening methods change the critic.
-The largest gains come from softening near a task switch (Section~\ref{sec:controls}). Softening more often
-closes most of this gap, but we tested that schedule only on CartPole and LunarLander.
-Finally, the action shift is especially favorable to softening because the old skill transfers exactly, although the
-observation shift results show that softening also helps when it does not.
+\textbf{Limitations} Our study has several limits. We only use discrete actions, and for continuous control the equivalent of softening would be widening the Gaussian policy, as in Grieco \emph{et al.} \cite{grieco2026bridging}. Our networks are small (two layers of 64 units) and our runs are short, and dead neurons and weight growth may matter more for larger networks and longer training \cite{lyle2024disentangling,dohare2024loss}. We used one PPO configuration and did not tune the temperature or the schedule for each environment, and we had to adapt P3O's reset rate to our small networks. The rate argument in Eq.~\ref{eq:rate} is a heuristic that fits two environments well and two only weakly. It also ignores the critic since we use a separate network for the critic. Right after a switch, PPO's separate critic still predicts values for the old task, so the advantages are noisy at first, which likely adds to the slower and noisier recovery on LunarLander and SpaceInvaders. None of our softening methods change the critic either. The largest gains come from softening near a task switch (Section~\ref{sec:controls}). Softening more often closes most of this gap, but we tested that schedule only on CartPole and LunarLander. Finally, the action shift is especially favorable to softening because the old skill transfers exactly, although the observation shift results show that softening also helps when it does not.
 
-\textbf{Future work.} Natural next steps are to test softening on continuous control and on larger benchmarks such as
-Continual Procgen, to set the temperature automatically from the policy's entropy, and to compare it with other ways of
-limiting confidence, such as a larger upper clip in PPO \cite{yu2025dapo} or logit normalization
-\cite{wei2022logitnorm}.
+\textbf{Future work} Natural next steps are to test softening on continuous control and on larger benchmarks such as Continual Procgen, to set the temperature automatically from the policy's entropy, and to compare it with other ways of limiting confidence, such as a larger upper clip in PPO \cite{yu2025dapo} or logit normalization \cite{wei2022logitnorm}.
 
 \section{Conclusion}
-We studied plasticity loss in PPO under repeated action and observation shifts. Policy-preserving neuron resets helped
-only a little, and dead neurons did not predict how well the agent learned the next task. A branching experiment showed
-that the skill learned on one task survives in the hidden layers, and that an overconfident output layer is what slows
-learning. Periodically softening the policy, which can be as simple as dividing the action head by two, unlocks this
-skill and matches or beats vanilla PPO, L2-init, ReDo, an entropy bonus and P3O across four environments. When the
-task never changes, softening costs much less than an entropy bonus or L2-init, so its gains under task switches come
-at a small price in ordinary learning.
+We studied plasticity loss in PPO under repeated action and observation shifts. Policy-preserving neuron resets helped only a little, and dead neurons did not predict how well the agent learned the next task. A branching experiment showed that the skill learned on one task survives in the hidden layers, and that an overconfident output layer is what slows learning. Periodically softening the policy, which can be as simple as dividing the action head by two, unlocks this
+skill and matches or beats vanilla PPO, L2-init, ReDo, an entropy bonus and P3O across four environments. This suggests that plasticity loss can take multiple forms and may require a combination of interventions rather than a single fix.
 
 \bibliographystyle{IEEEtran}
-\bibliography{IEEEfull,refs}
+\bibliography{refs}
 
 \end{document}

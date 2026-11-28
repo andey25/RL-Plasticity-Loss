@@ -1,0 +1,46 @@
+% Paste into main.tex as a new subsection, e.g. just before "Softening without task switches".
+% Needs paper/figures/eval_actions.png uploaded to Overleaf.
+\subsection{Greedy evaluation at the end of each task}
+The time-averaged return measures how quickly each method adapts, and it is computed from the stochastic policy used for training. To also check the final skill, at the end of every task we ran the greedy policy (always taking the most likely action) for 10 episodes, on the same 10 seeds. We reran every experiment with evaluation turned on, and the training logs were byte-identical to the runs in the tables above, so evaluation does not change any other result. Table~\ref{tab:eval} averages the evaluation return over tasks, and Fig.~\ref{fig:eval} shows it task by task under the action shift.
+
+Most of the gaps shrink under this metric. On CartPole almost every method reaches the 500 cap by the end of each task, and on Acrobot softening, Head$/2$ and the entropy bonus all end at about $-83$. So on the easy environments the methods differ mainly in how fast they relearn, not in where they end up. On the harder environments a gap remains. Under the action shift, vanilla PPO and ReDo are still far behind on LunarLander ($-93$ and $-91$, compared to 121 to 183 for softening and Head$/2$), and Head$/2$ has the highest evaluation return on SpaceInvaders (34.1, compared to 27.7 for vanilla PPO and 31.2 for P3O), reaching 48.5 in the last task. The entropy bonus looks much better here than in training. With a coefficient of 0.1 it ties Soften $T=4$ for the best LunarLander evaluation return under the action shift and is the best under the observation shift. This fits our explanation of why it does poorly in training: the bonus keeps the sampled policy too random to collect high returns, but its most likely action is still a good one. Softening keeps both the training return and the greedy return high.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.92\textwidth]{eval_actions.png}
+\caption{Greedy evaluation return at the end of each task under the action shift (10 episodes per seed; mean and standard error over 10 seeds).}
+\label{fig:eval}
+\end{figure*}
+
+\begin{table}[t]
+\centering
+\caption{Greedy evaluation return at the end of each task (10 episodes), averaged over tasks. Mean $\pm$ standard error over 10 seeds. Best mean in bold.}
+\label{tab:eval}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lrrrr}
+\toprule
+Method & CartPole & Acrobot & LunarLander & SpaceInv \\
+\midrule
+\multicolumn{5}{l}{\emph{Action shift}} \\
+Vanilla PPO & $487.5\pm5.7$ & $-147.9\pm11.1$ & $-92.5\pm28.4$ & $27.7\pm1.4$ \\
+L2-init & $498.4\pm1.6$ & $-97.1\pm3.5$ & $12.9\pm14.9$ & $26.7\pm1.1$ \\
+ReDo & $\mathbf{500.0\pm0.0}$ & $-129.6\pm6.2$ & $-91.0\pm32.2$ & $27.9\pm1.0$ \\
+Entropy bonus 0.05 & $499.5\pm0.5$ & $\mathbf{-83.0\pm0.4}$ & $82.0\pm14.7$ & $29.1\pm0.9$ \\
+Entropy bonus 0.1 & $499.7\pm0.3$ & $-85.4\pm1.7$ & $\mathbf{182.5\pm7.9}$ & $26.7\pm0.8$ \\
+P3O & $\mathbf{500.0\pm0.0}$ & $-97.7\pm4.0$ & $47.3\pm15.9$ & $31.2\pm1.7$ \\
+Soften $T=2$ (ours) & $\mathbf{500.0\pm0.0}$ & $-83.1\pm0.4$ & $120.6\pm15.5$ & $28.9\pm1.0$ \\
+Soften $T=4$ (ours) & $\mathbf{500.0\pm0.0}$ & $-83.5\pm0.5$ & $\mathbf{182.5\pm7.5}$ & $27.6\pm0.6$ \\
+Head$/2$ (ours) & $498.7\pm1.3$ & $-83.6\pm0.9$ & $171.9\pm12.8$ & $\mathbf{34.1\pm1.1}$ \\
+\midrule
+\multicolumn{5}{l}{\emph{Observation shift}} \\
+Vanilla PPO & $486.1\pm5.7$ & $-152.3\pm8.2$ & $-11.0\pm33.9$ & $19.4\pm0.6$ \\
+L2-init & $499.4\pm0.3$ & $-91.2\pm2.2$ & $35.2\pm9.9$ & $\mathbf{24.0\pm0.8}$ \\
+ReDo & $489.7\pm5.2$ & $-119.8\pm9.6$ & $1.5\pm24.3$ & $21.5\pm0.7$ \\
+Entropy bonus 0.05 & $493.1\pm3.4$ & $-86.5\pm1.2$ & $92.7\pm7.8$ & $20.7\pm0.5$ \\
+Entropy bonus 0.1 & $499.4\pm0.3$ & $-103.0\pm17.1$ & $\mathbf{164.7\pm10.2}$ & $18.9\pm0.5$ \\
+P3O & $499.8\pm0.2$ & $-97.1\pm5.0$ & $87.3\pm13.3$ & $22.1\pm0.5$ \\
+Soften $T=2$ (ours) & $\mathbf{500.0\pm0.0}$ & $\mathbf{-83.8\pm0.7}$ & $92.2\pm7.9$ & $22.7\pm0.8$ \\
+Head$/2$ (ours) & $498.2\pm1.8$ & $-84.2\pm0.6$ & $65.8\pm16.3$ & $22.9\pm0.6$ \\
+\bottomrule
+\end{tabular}}
+\end{table}

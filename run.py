@@ -14,11 +14,13 @@ import torch
 from stable_baselines3 import PPO
 from stable_baselines3.common.callbacks import BaseCallback
 from stable_baselines3.common.env_util import make_vec_env
+from stable_baselines3.common.evaluation import evaluate_policy
 
 from plasticity.envs import ENVS, make_env, perm_size, permutations
 from plasticity.methods import INTERVENTIONS, KEEP_ADAM, METHODS, OFFSET, PER_PHASE, PPO_KWARGS, SETUP, dormant_fraction, policy_stats
 
 N_ENVS, N_STEPS = 8, 256
+N_EVAL = 10  # greedy evaluation episodes at the end of each task
 
 
 def make_model(env, seed, method="vanilla"):
@@ -28,17 +30,27 @@ def make_model(env, seed, method="vanilla"):
 
 
 class Continual(BaseCallback):
-    """Switches the task each phase, applies the intervention periodically, logs returns and network stats."""
+    """Switches the task each phase, applies the intervention periodically, logs returns and network stats.
+    At the end of each task (before the switch and any intervention) it evaluates the greedy policy on that task."""
 
-    def __init__(self, method, perm, perms, phase_steps, reset_every):
+    def __init__(self, method, perm, perms, phase_steps, reset_every, eval_env):
         super().__init__()
         self.method, self.perm, self.perms = method, perm, perms
         self.phase_steps, self.reset_every = phase_steps, reset_every
         self.next_reset = reset_every // 2 if method in OFFSET else reset_every
-        self.obs, self.episodes, self.stats = None, [], []
+        self.obs, self.episodes, self.stats, self.evals = None, [], [], []
+        self.eval_env, self.next_eval = eval_env, phase_steps
+
+    def evaluate(self):
+        """Mean return of N_EVAL greedy episodes on the current task (eval envs share the task permutation)."""
+        r, _ = evaluate_policy(self.model, self.eval_env, n_eval_episodes=N_EVAL, deterministic=True, warn=False)
+        self.evals.append((self.num_timesteps, self.num_timesteps // self.phase_steps - 1, r))
 
     def _on_rollout_start(self):
         t = self.num_timesteps
+        if t >= self.next_eval:  # end of a task, evaluated before the task changes
+            self.next_eval += self.phase_steps
+            self.evaluate()
         self.perm[:] = self.perms[min(t // self.phase_steps, len(self.perms) - 1)]
         if t >= self.next_reset:
             self.next_reset += self.reset_every
@@ -64,22 +76,25 @@ class Continual(BaseCallback):
 
 def run(shift, env_id, method, seed):
     path = f"results/{shift}/raw/{env_id.replace('/', '-')}/{method}_{seed}"
-    if os.path.exists(f"{path}_returns.csv"):
+    if os.path.exists(f"{path}_eval.csv"):
         return
     torch.set_num_threads(1)
     phase_steps, n_phases = ENVS[env_id]
     perms = permutations(perm_size(env_id, shift), n_phases, seed, shift)
     perm = perms[0].copy()  # shared by all env copies, updated in place
     env = make_vec_env(lambda: make_env(env_id, perm, shift), n_envs=N_ENVS, seed=seed)
+    eval_env = make_vec_env(lambda: make_env(env_id, perm, shift), n_envs=N_EVAL, seed=seed + 1000)
     model = make_model(env, seed, method)
     if method in SETUP:
         SETUP[method](model.policy)
-    cb = Continual(method, perm, perms, phase_steps, reset_every=phase_steps // PER_PHASE.get(method, 2))
+    cb = Continual(method, perm, perms, phase_steps, phase_steps // PER_PHASE.get(method, 2), eval_env)
     model.learn(phase_steps * n_phases, callback=cb)
+    cb.evaluate()  # end of the last task
     os.makedirs(os.path.dirname(path), exist_ok=True)
     cols = ["t", "dormant", "weight_norm", "entropy", "max_prob", "logit_range"]
     pd.DataFrame(cb.stats, columns=cols).to_csv(f"{path}_stats.csv", index=False)
     pd.DataFrame(cb.episodes, columns=["t", "return"]).to_csv(f"{path}_returns.csv", index=False)
+    pd.DataFrame(cb.evals, columns=["t", "task", "eval_return"]).to_csv(f"{path}_eval.csv", index=False)
     print("done", path, flush=True)
 
 
