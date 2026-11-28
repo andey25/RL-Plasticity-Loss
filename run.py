@@ -68,7 +68,7 @@ def run(shift, env_id, method, seed):
         return
     torch.set_num_threads(1)
     phase_steps, n_phases = ENVS[env_id]
-    perms = permutations(perm_size(env_id, shift), n_phases, seed)
+    perms = permutations(perm_size(env_id, shift), n_phases, seed, shift)
     perm = perms[0].copy()  # shared by all env copies, updated in place
     env = make_vec_env(lambda: make_env(env_id, perm, shift), n_envs=N_ENVS, seed=seed)
     model = make_model(env, seed, method)

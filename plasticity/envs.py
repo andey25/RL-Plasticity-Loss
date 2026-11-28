@@ -11,8 +11,8 @@ ENVS = {
     "LunarLander-v3": (300_000, 6),
     "MinAtar/SpaceInvaders-v1": (300_000, 6),
 }
-# How the task changes: permute the action mapping, or permute the observation vector.
-SHIFTS = ["actions", "obs"]
+# How the task changes: permute the action mapping, permute the observation vector, or never change (control).
+SHIFTS = ["actions", "obs", "none"]
 
 
 class PermuteActions(gym.ActionWrapper):
@@ -45,16 +45,18 @@ def base_env(env_id):
 
 
 def make_env(env_id, perm, shift="actions"):
-    return (PermuteActions if shift == "actions" else PermuteObs)(base_env(env_id), perm)
+    return (PermuteObs if shift == "obs" else PermuteActions)(base_env(env_id), perm)
 
 
 def perm_size(env_id, shift="actions"):
     env = base_env(env_id)
-    return env.action_space.n if shift == "actions" else env.observation_space.shape[0]
+    return env.observation_space.shape[0] if shift == "obs" else env.action_space.n
 
 
-def permutations(n, n_phases, seed):
-    """Phase 0 is the identity; each later phase is a new random permutation."""
+def permutations(n, n_phases, seed, shift="actions"):
+    """Phase 0 is the identity; each later phase is a new random permutation (always the identity for shift none)."""
+    if shift == "none":
+        return [np.arange(n)] * n_phases
     rng = np.random.default_rng(seed)
     perms = [np.arange(n)]
     while len(perms) < n_phases:

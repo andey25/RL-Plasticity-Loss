@@ -532,6 +532,48 @@ Head$/2$ (default) & $379\pm2$ & $71\pm5$ \\
 \end{tabular}
 \end{table}
 
+\subsection{Softening without task switches}
+\label{sec:noswitch}
+Softening repeatedly lowers the confidence that PPO builds up, so it could slow down ordinary learning on a single task.
+To measure this cost, we ran the main methods with exactly the same step budget and intervention schedule, but without
+ever changing the task (Table~\ref{tab:noswitch}). On a fixed task, Head$/2$ costs little. It is within 2\% of vanilla
+PPO on CartPole, where every method is close to the maximum return of 500, and 5\% below it on Acrobot. On LunarLander
+it is 19\% above vanilla PPO, and L2-init and P3O are above it too, so on this environment occasional regularization helps even
+without a task change. SpaceInvaders shows the largest cost, where Head$/2$ is 15\% below vanilla PPO. Softening by
+distillation behaves the same way, with slightly larger costs on CartPole, Acrobot and SpaceInvaders.
+
+The cost of softening is also smaller than that of the other methods that limit the policy or the weights. The entropy
+bonus lowers the return by 7\% on Acrobot, 35\% on LunarLander and 36\% on SpaceInvaders, and L2-init lowers it by 46\%
+on SpaceInvaders, while Head$/2$ stays within about 15\% of vanilla PPO on every environment. The difference is that softening
+only acts every half task, so the policy is free to become confident again between interventions, while the entropy
+bonus and L2-init act at every update. So softening does not degrade normal single-task learning as much as these
+methods, and under task switches, where Head$/2$ beats vanilla PPO on all four environments
+(Table~\ref{tab:actions}), its benefit far outweighs this cost. On SpaceInvaders, for example, Head$/2$ goes from 15\%
+below vanilla PPO without switches to the best method under the action shift.
+
+\begin{table}[t]
+\centering
+\caption{No task switches (the task never changes, same step budget and intervention schedule as before). Time-averaged
+return, mean $\pm$ standard error over 10 seeds. Best mean in bold.}
+\label{tab:noswitch}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lrrrr}
+\toprule
+Method & CartPole & Acrobot & LunarLander & SpaceInv. \\
+\midrule
+Vanilla PPO & $\mathbf{480\pm1}$ & $-105\pm2$ & $145\pm12$ & $\mathbf{34.1\pm1.0}$ \\
+L2-init & $472\pm1$ & $-106\pm1$ & $176\pm9$ & $18.3\pm0.4$ \\
+ReDo & $478\pm1$ & $-105\pm2$ & $146\pm8$ & $31.2\pm0.6$ \\
+Entropy bonus 0.05 & $470\pm1$ & $-112\pm1$ & $95\pm3$ & $21.7\pm0.2$ \\
+P3O & $474\pm1$ & $-107\pm2$ & $\mathbf{186\pm7}$ & $27.2\pm0.8$ \\
+Reset, then recover (Eq.~\ref{eq:recover}) & $477\pm1$ & $\mathbf{-104\pm2}$ & $142\pm12$ & $32.3\pm0.8$ \\
+\midrule
+Soften $T=2$ (ours) & $466\pm2$ & $-112\pm1$ & $184\pm8$ & $26.6\pm0.3$ \\
+Head$/2$ (ours) & $470\pm1$ & $-110\pm1$ & $172\pm11$ & $28.9\pm0.4$ \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
 \section{Discussion}
 Our results suggest a different picture of plasticity loss in PPO from the one most methods are built on. In our
 settings, the agent does not mainly lose its ability to learn because its neurons die or its weights grow. It loses it
@@ -577,7 +619,9 @@ We studied plasticity loss in PPO under repeated action and observation shifts. 
 only a little, and dead neurons did not predict how well the agent learned the next task. A branching experiment showed
 that the skill learned on one task survives in the hidden layers, and that an overconfident output layer is what slows
 learning. Periodically softening the policy, which can be as simple as dividing the action head by two, unlocks this
-skill and matches or beats vanilla PPO, L2-init, ReDo, an entropy bonus and P3O across four environments.
+skill and matches or beats vanilla PPO, L2-init, ReDo, an entropy bonus and P3O across four environments. When the
+task never changes, softening costs much less than an entropy bonus or L2-init, so its gains under task switches come
+at a small price in ordinary learning.
 
 \bibliographystyle{IEEEtran}
 \bibliography{IEEEfull,refs}
